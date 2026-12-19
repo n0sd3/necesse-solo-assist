@@ -400,6 +400,15 @@ public final class Colony {
      * Client thread, whenever Ctx.current() stops being available. That also happens while changing level or
      * respawning, so a live probe and the alert memory are kept; only a probe of a closed server is dropped.
      */
+    /**
+     * Core unload: the probe is old-core code on the server loop and would keep running (and pin the old class
+     * loader) after a reload. A disposed listener is removed by the game loop itself on its next frame.
+     */
+    public static void dispose() {
+        Probe p = probe;
+        if (p != null) p.dispose();
+    }
+
     public static void onLeftWorld() {
         Probe p = probe;
         if (p == null) return;

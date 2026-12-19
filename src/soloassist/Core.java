@@ -23,6 +23,7 @@ public final class Core {
         Panic.teardown(c);
         try { Menu.dispose(); } catch (Throwable t) { Hooks.report(9, "descarregar", t); }
         try { Panels.dispose(); } catch (Throwable t) { Hooks.report(10, "descarregar", t); }
+        try { Colony.dispose(); } catch (Throwable t) { Hooks.report(4, "descarregar", t); }
         try { Config.save(); } catch (Throwable t) { Hooks.report(0, "descarregar", t); }
         if (c != null) Hooks.chat(c, "Solo Assist descarregado. Ctrl+Shift+Delete carrega de novo.");
     }

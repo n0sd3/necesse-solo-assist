@@ -211,7 +211,11 @@ public final class AimAssist {
         if (!Config.summonFocus) focusFor = -1; // switched on again later: point the summons once more
         Mob m = currentLock(me);
         if (m == null) {
-            if (lockLost) { lockLost = false; Hooks.chat(c, "Alvo travado perdido."); }
+            if (lockLost) {
+                lockLost = false;
+                clearFocus(c);
+                Hooks.chat(c, "Alvo travado perdido.");
+            }
             return;
         }
         syncFocus(c, m);
@@ -295,6 +299,17 @@ public final class AimAssist {
         c.client.network.sendPacket(new PacketSummonFocus((Mob) null));
     }
 
+    /** The lock released by itself: take the summons off it too, unless the player has pointed them elsewhere since. */
+    private static void clearFocus(Ctx c) {
+        int id = focusFor;
+        if (id == -1) return;
+        focusFor = -1;
+        PlayerMob me = c.me;
+        if (me.summonFocusUniqueID != id) return;
+        me.summonFocusUniqueID = -1;
+        c.client.network.sendPacket(new PacketSummonFocus((Mob) null));
+    }
+
     private static double distSq(PlayerMob player, Mob m) {
         double dx = m.x - player.x, dy = m.y - player.y;
         return dx * dx + dy * dy;
@@ -334,6 +349,11 @@ public final class AimAssist {
     private static Mob find(PlayerMob player, int cx, int cy) {
         Mob locked = currentLock(player);
         if (locked != null) {
+            // the lock holds behind a wall, but attacks are not pulled into the wall: the aim stays with the cursor
+            if (!soloassist.auto.Combat.clearShot(player, locked)) {
+                targetUniqueID = -1;
+                return null;
+            }
             publish(locked);
             return locked;
         }

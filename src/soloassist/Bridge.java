@@ -58,10 +58,19 @@ public final class Bridge {
         cmdFile.delete();
     }
 
-    /** Agent re-attached with a command ("load", "unload", "reload"). */
-    public static synchronized void command(String cmd) {
+    /**
+     * Agent attached with a command ("load", "unload", "reload"). The attach runs on the JVM's attach thread, while
+     * loading and unloading touch the game's forms, chat and input state, so the command is only queued here and runs
+     * on the game thread at the next frame (in a world or in the main menu).
+     */
+    public static void command(String cmd) {
+        if (cmd != null) pending = cmd.trim();
+    }
+
+    private static volatile String pending;
+
+    private static synchronized void run(String cmd) {
         if (cmd == null) return;
-        cmd = cmd.trim();
         if (cmd.equals("load")) load();
         else if (cmd.equals("unload")) unload();
         else if (cmd.equals("reload")) { unload(); load(); }
@@ -141,7 +150,11 @@ public final class Bridge {
     public static void clientTick(Client c) { Method m = mTick; if (m != null) call(m, c); }
     public static void drawWorld(MainGame g, TickManager tm) { Method m = mWorld; if (m != null) call(m, g, tm); }
     public static void drawHud(MainGame g, TickManager tm) { Method m = mHud; if (m != null) call(m, g, tm); }
-    public static void drawMenuHud(MainMenu g, TickManager tm) { Method m = mMenuHud; if (m != null) call(m, g, tm); }
+    public static void drawMenuHud(MainMenu g, TickManager tm) {
+        try { poll(); } catch (Throwable t) { t.printStackTrace(); }
+        Method m = mMenuHud;
+        if (m != null) call(m, g, tm);
+    }
     public static void onMobHit(Mob mob, MobWasHitEvent e, Attacker a) { Method m = mHit; if (m != null) call(m, mob, e, a); }
     public static void onServerThreadRun(ServerTickThread t) { Method m = mServer; if (m != null) call(m, t); }
 
@@ -188,6 +201,8 @@ public final class Bridge {
 
     /** Ctrl+Shift+Delete toggles load / unload; the command file does the same from scripts. */
     private static void poll() {
+        String queued = pending;
+        if (queued != null) { pending = null; run(queued); }
         GameWindow w = WindowManager.getWindow();
         Input in = w == null ? null : w.getInput();
         if (in != null) {
@@ -203,7 +218,7 @@ public final class Bridge {
             String cmd = "";
             try { cmd = new String(Files.readAllBytes(cmdFile.toPath())).trim(); } catch (Throwable ignored) {}
             cmdFile.delete();
-            command(cmd);
+            run(cmd);
         }
     }
 }

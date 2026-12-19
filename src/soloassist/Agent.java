@@ -51,7 +51,8 @@ public final class Agent {
                 }
             }
             System.out.println("[SoloAssist] injected, " + ok + "/" + PATCHES.length + " hooks");
-            if (!"unloaded".equals(args)) Bridge.load();
+            // the core starts on the game thread at the next frame (see Bridge.command)
+            if (!"unloaded".equals(args)) Bridge.command("load");
         } catch (Throwable t) {
             System.err.println("[SoloAssist] injection failed: " + t);
             t.printStackTrace();

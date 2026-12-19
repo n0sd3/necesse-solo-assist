@@ -32,6 +32,7 @@ public final class Defense {
     private static boolean explained;
     // re-summon: the slot the player had selected before the item was borrowed
     private static int returnSlot = -1, returnDeadline;
+    private static int borrowedSlot = -1;
 
     private Defense() {}
 
@@ -128,6 +129,7 @@ public final class Defense {
         boolean ok = Act.attackAt(me, Math.round(me.x), Math.round(me.y) + 64);
         if (back != slot) {
             returnSlot = back;
+            borrowedSlot = slot;
             returnDeadline = ticks + SWAP_BACK_TIMEOUT;
         }
         if (ok) Hooks.chat(c, "Ajudante invocado de novo.");
@@ -138,7 +140,8 @@ public final class Defense {
         if (Act.readyToAttack(me) || ticks >= returnDeadline) {
             int s = returnSlot;
             returnSlot = -1;
-            if (me.getSelectedSlot() != s && !Keys.userClicking()) Act.selectHotbar(me, s);
+            // only undo our own swap: a slot the player picked meanwhile stays
+            if (me.getSelectedSlot() == borrowedSlot && !Keys.userClicking()) Act.selectHotbar(me, s);
         }
     }
 

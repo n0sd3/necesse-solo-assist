@@ -24,7 +24,7 @@ public final class Evade {
     private Evade() {}
 
     public static void tick(Ctx c) {
-        if (!Config.autoEvade || Keys.userMoving() || Act.paralyzed(c.me) || c.client.hasStrictServerAuthority()) return;
+        if (!Config.autoEvade || Act.inMenu(c) || Keys.userMoving() || Act.paralyzed(c.me) || c.client.hasStrictServerAuthority()) return;
         PlayerMob me = c.me;
         float bestT = Float.MAX_VALUE, bnx = 0, bny = 0;
         for (Projectile p : c.level.entityManager.projectiles) {
