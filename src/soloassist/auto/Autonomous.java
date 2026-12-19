@@ -328,7 +328,7 @@ public final class Autonomous {
             setStatus("vigiando");
         }
         if (ticksActive < guardScanTick) return null;
-        guardScanTick = ticksActive + 4;
+        guardScanTick = ticksActive + Reaction.scanTicks();
         int reach = Combat.maxWeaponReach(c, Config.guardAutoWeapon);
         // never walks, so looking further than the weapons reach is pointless; the margin covers big hit boxes
         int range = Config.guardRange > 0 ? Math.min(Config.guardRange, reach + 48) : reach + 48;
@@ -361,7 +361,7 @@ public final class Autonomous {
             Mob m = ticksActive < guardScanTick ? null
                     : (protectee != null ? Act.nearestHostile(me, protectee.x, protectee.y, Config.protectRangeTiles * 32, false)
                             : Act.nearestHostile(me, Config.guardChaseTiles * 32, false));
-            if (ticksActive >= guardScanTick) guardScanTick = ticksActive + 4;
+            if (ticksActive >= guardScanTick) guardScanTick = ticksActive + Reaction.scanTicks();
             if (m != null && (badMobs.contains(m.getUniqueID())
                     || !inAnchor((int) Math.floor(m.x / 32f), (int) Math.floor(m.y / 32f)))) m = null;
             if (m == null) {

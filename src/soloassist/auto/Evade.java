@@ -18,6 +18,9 @@ public final class Evade {
     private static final float MAX_T = 2.8f;   // look-ahead in 250 ms units (~0.7 s)
     private static final float HIT_RADIUS = 30f;
 
+    private static long threatSince;
+    private static int threatDelay;
+
     private Evade() {}
 
     public static void tick(Ctx c) {
@@ -47,7 +50,10 @@ public final class Evade {
                 bny = ny;
             }
         }
-        if (bestT == Float.MAX_VALUE) return;
+        if (bestT == Float.MAX_VALUE) { threatSince = 0; return; }
+        long now = System.currentTimeMillis();
+        if (threatSince == 0) { threatSince = now; threatDelay = Reaction.dodgeMs(); }
+        if (now - threatSince < threatDelay) return; // humanized: the eyes need a moment before the legs move
         int dx = bnx > 0.38f ? 1 : (bnx < -0.38f ? -1 : 0);
         int dy = bny > 0.38f ? 1 : (bny < -0.38f ? -1 : 0);
         if (blocked(c.level, me, dx, dy)) { dx = -dx; dy = -dy; if (blocked(c.level, me, dx, dy)) return; }

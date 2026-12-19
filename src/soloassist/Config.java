@@ -80,8 +80,8 @@ public final class Config {
     public static volatile int aimRadius = 110;           // level pixels around the cursor
     public static volatile boolean aimLead = true;
     public static volatile boolean aimRing = true;        // faint circle around the cursor while the key is held
-    public static volatile boolean aimReactionAuto = true;  // reaction delay follows the weapon's speed
-    public static volatile int aimReactionMs = 50;          // wait after a NEW target shows up before the first auto attack
+    public static final int REACT_INSTANT = 0, REACT_HUMAN = 1;
+    public static volatile int reactionMode = REACT_HUMAN;  // attack / movement / dodge timing: instant or human reaction time
     public static volatile boolean aimAutoAttack = false; // attack the assist target while the aim key is held
     public static volatile boolean autoBestWeapon = false; // swap to the best hotbar weapon before auto attacks
 
@@ -273,7 +273,7 @@ public final class Config {
         eatHunger = clamp(eatHunger, 0f, 0.9f);
         manaThreshold = clamp(manaThreshold, 0.05f, 0.9f);
         autoMode = clamp(autoMode, MODE_GUARD, MODE_PROTECT);
-        aimReactionMs = clamp(aimReactionMs, 0, 400);
+        reactionMode = clamp(reactionMode, REACT_INSTANT, REACT_HUMAN);
         protectWho = clamp(protectWho, PROTECT_CLICK, PROTECT_NEAREST_PLAYER);
         protectFollowTiles = clamp(protectFollowTiles, 2, 15);
         protectRangeTiles = clamp(protectRangeTiles, 4, 25);

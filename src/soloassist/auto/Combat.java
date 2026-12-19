@@ -100,24 +100,8 @@ public final class Combat {
         fire(c, true);
     }
 
-    /**
-     * Wait before the first attack on a new target. Automatic: 12% of the weapon's own swing / cooldown time (fast
-     * weapons react fast, slow heavy ones take their time), 15..120 ms, plus a few ms of jitter.
-     */
     public static int reactionMs(PlayerMob me) {
-        int base = Config.aimReactionMs;
-        if (Config.aimReactionAuto) {
-            InventoryItem held = Act.heldItem(me);
-            base = 50;
-            if (isWeapon(held)) {
-                try {
-                    ToolItem t = (ToolItem) held.item;
-                    int ms = Math.max(t.getAttackAnimTime(held, me), t.getAttackCooldownTime(held, me));
-                    base = Math.max(15, Math.min(120, Math.round(ms * 0.12f)));
-                } catch (Throwable t) { Hooks.report(SLOT, "combate", t); }
-            }
-        }
-        return base + (ticks & 3) * 6;
+        return Reaction.attackMs();
     }
 
     /**

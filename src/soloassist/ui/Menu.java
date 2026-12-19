@@ -401,6 +401,10 @@ public final class Menu {
             header("Ataque");
             check("aimAutoAttack", "Atacar sozinho enquanto a tecla de mirar esta segurada",
                     "Precisa do aim assist e da chave geral da automacao ligados.");
+            pick("reactionMode", "Tempo de reacao (ataque, movimento e desvio)", new String[] {"Instantaneo", "Humanizado"}, Config.REACT_HUMAN,
+                    "Instantaneo: age assim que o jogo permite. Humanizado: espera um tempo aleatorio de reacao humana "
+                            + "(150 a 300 ms para atacar ou ir atras de um alvo, 110 a 230 ms para desviar). "
+                            + "Vale para o ataque automatico, o Vigia, a Protecao e o desvio de projeteis.");
             check("autoBestWeapon", "Escolher sozinho a arma por alcance (curto, medio, longo)",
                     "No ataque automatico e no modo Vigia: arma de curto alcance quando o inimigo esta perto, de medio alcance na "
                             + "faixa do meio e de longo alcance quando esta longe. Se faltar municao, mana ou arma da faixa, usa a mais proxima. "
