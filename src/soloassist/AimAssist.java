@@ -145,6 +145,7 @@ public final class AimAssist {
 
     /** Client thread, whenever Ctx.current() stops being available (menu, level change, respawn). */
     public static void onLeftWorld() {
+        Lead.reset();
         Keys.resetAim();
         scanLevel = null;
         scanResult = null;
@@ -401,11 +402,9 @@ public final class AimAssist {
         if (lead && inv.item instanceof ProjectileToolItem) {
             float v = projectileSpeed((ProjectileToolItem) inv.item, inv, player);
             if (v > 0) {
-                Point2D.Float p = Projectile.getPredictedTargetPos(m, player.x, player.y, v, 0f);
-                float lx = p.x - m.x, ly = p.y - m.y;
-                float len = (float) Math.sqrt(lx * lx + ly * ly);
-                if (len > MAX_LEAD) { lx *= MAX_LEAD / len; ly *= MAX_LEAD / len; }
-                if (!Float.isNaN(lx) && !Float.isNaN(ly)) { tx += lx; ty += ly; }
+                Point2D.Float p = Lead.predict(player, m, v);
+                tx = p.x;
+                ty = p.y;
             }
         }
         int ax = Math.round(tx), ay = Math.round(ty);

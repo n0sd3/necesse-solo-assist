@@ -54,7 +54,7 @@ public final class Combat {
     // charge handling, one slot per InputFake owner (index = owner)
     private static final int[] chargeTicks = new int[4];
     private static final int[] releaseUntil = new int[4];
-    private static long lastChatAt;
+    private static long lastChatAt, lastAmmoNotice;
 
     private Combat() {}
 
@@ -73,6 +73,15 @@ public final class Combat {
             lastTargetID = -1;
             return;
         }
+        if (!canUse(me, Act.heldItem(me)) && me.getAttackHandler() == null) {
+            InventoryItem held = Act.heldItem(me);
+            if (System.currentTimeMillis() - lastAmmoNotice > 8000L && held != null) {
+                lastAmmoNotice = System.currentTimeMillis();
+                Hooks.chat(c, "Sem municao ou mana para " + held.item.getDisplayName(held) + ": ataque automatico parado."
+                        + (Config.autoBestWeapon ? "" : " Ligue a troca automatica de arma no menu."));
+            }
+            if (!Config.autoBestWeapon || !autoWeapon(c, AimAssist.pick(me, c.camera.getMouseLevelPosX(), c.camera.getMouseLevelPosY()), true)) return;
+        }
         holdActive = true;
         if (id != lastTargetID) {
             lastTargetID = id;
@@ -86,7 +95,7 @@ public final class Combat {
         }
         if (ticks < attackFromTick || !buttonRested(InputFake.COMBAT) || !Act.readyToAttack(me)) return;
         Mob tgt = AimAssist.pick(me, c.camera.getMouseLevelPosX(), c.camera.getMouseLevelPosY());
-        if (tgt != null && autoWeapon(c, tgt)) {
+        if (tgt != null && autoWeapon(c, tgt, Config.autoBestWeapon)) {
             attackFromTick = ticks + 3; // let the swap reach the server before the first swing
             return;
         }
@@ -168,7 +177,7 @@ public final class Combat {
     public static boolean attack(Ctx c, int owner, Mob target) {
         PlayerMob me = c.me;
         InventoryItem held = Act.heldItem(me);
-        if (target == null || !isWeapon(held) || !validTarget(me, target)) return false;
+        if (target == null || !isWeapon(held) || !validTarget(me, target) || !canUse(me, held)) return false;
         Rectangle hb = target.getHitBox();
         float tx = hb.x + hb.width / 2f, ty = hb.y + hb.height / 2f;
         float dx = tx - me.x, dy = ty - me.y;
@@ -180,11 +189,9 @@ public final class Combat {
             ProjectileToolItem pti = (ProjectileToolItem) held.item;
             float v = AimAssist.projectileSpeed(pti, held, me);
             if (v > 0) {
-                Point2D.Float p = Projectile.getPredictedTargetPos(target, me.x, me.y, v, 0f);
-                float lx = p.x - target.x, ly = p.y - target.y;
-                float len = (float) Math.sqrt(lx * lx + ly * ly);
-                if (len > MAX_LEAD) { lx *= MAX_LEAD / len; ly *= MAX_LEAD / len; }
-                if (!Float.isNaN(lx) && !Float.isNaN(ly)) { tx += lx; ty += ly; }
+                Point2D.Float p = soloassist.Lead.predict(me, target, v);
+                tx = p.x;
+                ty = p.y;
             }
         }
         int ax = Math.round(tx), ay = Math.round(ty);
@@ -283,8 +290,8 @@ public final class Combat {
      * mana, none on the hotbar) the nearest class is used, the longer one first. Only with auto weapon on, a free
      * hotbar and nothing mid-swing. @return true when the selected slot changed.
      */
-    public static boolean autoWeapon(Ctx c, Mob target) {
-        if (!Config.autoBestWeapon || target == null) return false;
+    public static boolean autoWeapon(Ctx c, Mob target, boolean enabled) {
+        if (!enabled || target == null) return false;
         PlayerMob me = c.me;
         if (me.hotbarLocked || !Act.readyToAttack(me) || ticks - lastSwapTick < SWAP_COOLDOWN_TICKS) return false;
         Rectangle hb = target.getHitBox();
@@ -305,10 +312,10 @@ public final class Combat {
     }
 
     /** Longest reach among the weapons auto-attack may use: the held one, or any usable hotbar weapon with auto weapon on. */
-    public static int maxWeaponReach(Ctx c) {
+    public static int maxWeaponReach(Ctx c, boolean allWeapons) {
         PlayerMob me = c.me;
         int r = weaponReach(c);
-        if (!Config.autoBestWeapon || me.hotbarLocked) return r;
+        if (!allWeapons || me.hotbarLocked) return r;
         PlayerInventory main = me.getInv().main;
         for (int i = 0; i <= 9; i++) {
             InventoryItem ii = main.getItem(i);
@@ -318,8 +325,8 @@ public final class Combat {
     }
 
     /** True when a melee weapon is usable from the hotbar (auto weapon on): ranged guards then fight up close instead of retreating. */
-    public static boolean hasMeleeOption(Ctx c) {
-        return Config.autoBestWeapon && !c.me.hotbarLocked && bestSlotOfTier(c, TIER_SHORT) != -1;
+    public static boolean hasMeleeOption(Ctx c, boolean enabled) {
+        return enabled && !c.me.hotbarLocked && bestSlotOfTier(c, TIER_SHORT) != -1;
     }
 
     // ------------------------------------------------------------------ internals
@@ -369,7 +376,7 @@ public final class Combat {
     private static boolean inReach(PlayerMob me, Mob target) {
         if (target == null) return false;
         InventoryItem held = Act.heldItem(me);
-        if (!isWeapon(held) || !validTarget(me, target)) return false;
+        if (!isWeapon(held) || !validTarget(me, target) || !canUse(me, held)) return false;
         Rectangle hb = target.getHitBox();
         float dx = hb.x + hb.width / 2f - me.x, dy = hb.y + hb.height / 2f - me.y;
         double edge = Math.sqrt(dx * dx + dy * dy) - Math.max(hb.width, hb.height) / 2.0;
@@ -388,13 +395,27 @@ public final class Combat {
         return Math.max(r, 0);
     }
 
-    /** actions.md (f): damage per second from the item's own numbers; 0 for anything auto-attack would not use. */
-    private static double weaponDps(PlayerMob me, InventoryItem ii) {
-        if (!isWeapon(ii)) return 0;
+    /**
+     * The weapon can fire right now: enough mana and whatever canAttack checks (ammo for bows and guns, a target for
+     * bombs...). canAttack answers null when it can, an error text otherwise.
+     */
+    public static boolean canUse(PlayerMob me, InventoryItem ii) {
+        if (!isWeapon(ii)) return false;
         try {
             ToolItem t = (ToolItem) ii.item;
-            if (t.getManaCost(ii) > me.getMana()) return 0;
-            if (t.canAttack(me.getLevel(), (int) me.x, (int) me.y, me, ii) != null) return 0; // no ammo, wrong place...
+            if (t.getManaCost(ii) > me.getMana()) return false;
+            return t.canAttack(me.getLevel(), (int) me.x, (int) me.y, me, ii) == null;
+        } catch (Throwable t) {
+            Hooks.report(SLOT, "combate", t);
+            return false;
+        }
+    }
+
+    /** actions.md (f): damage per second from the item's own numbers; 0 for anything auto-attack would not use. */
+    private static double weaponDps(PlayerMob me, InventoryItem ii) {
+        if (!canUse(me, ii)) return 0; // no ammo, no mana, wrong place...
+        try {
+            ToolItem t = (ToolItem) ii.item;
             int dmg = t.getAttackDamageValue(ii, me);
             int ms = Math.max(t.getAttackAnimTime(ii, me), t.getAttackCooldownTime(ii, me));
             return ms <= 0 ? 0 : dmg * 1000.0 / ms * (1.0 + t.getCritChance(ii, me));

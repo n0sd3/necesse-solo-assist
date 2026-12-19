@@ -73,6 +73,13 @@ assist candidate filter. `Combat.autoWeapon` picks melee (<=90 px edge, back to 
 with `autoBestWeapon`; Vigia ativo walks around obstacles via `TilePathfinding` (`Autonomous.walkTo`, replanned ~1 s).
 Untested in game.
 
+**More combat work (2026-12-19):** `Combat.canUse` (ammo via `canAttack`, mana) now gates every attack path, not only
+the weapon choice; `Lead.predict` replaces the game's single-step predictor with an iterated one (smoothed velocity,
+turn back-off, wall check, distance cap); Vigia uses `Config.guardAutoWeapon` (whole hotbar, 3 range tiers) and waits /
+stops when out of ammo or mana; new `MODE_PROTECT` ("Protecao", `Autonomous.stepProtect`): follows the nearest other
+player (`client.streamClients()`) and fights what comes near them, sharing `stepGuardMobile` with an anchor point.
+Untested in game; Protecao needs a second player (LAN) to do anything.
+
 ## Current progress
 
 - **v1** (ESP, radar, info panel + DPS meter, hold-to-aim assist, auto potion/eat/reel, colony alerts) was injected

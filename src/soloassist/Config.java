@@ -114,7 +114,7 @@ public final class Config {
     public static volatile boolean gatherPin = true;        // stay on the first target even if the cursor drifts
 
     // ------------------------------------------------------------------ autonomous modes (auto/Autonomous)
-    public static final int MODE_GUARD = 1, MODE_FISH = 2, MODE_GATHER = 3, MODE_ROAM = 4;
+    public static final int MODE_GUARD = 1, MODE_FISH = 2, MODE_GATHER = 3, MODE_ROAM = 4, MODE_PROTECT = 5;
     public static volatile int autoMode = MODE_GUARD;       // the mode the autonomous hotkey starts; never auto-started
     public static volatile float autoStopHealth = 0.40f;    // every mode stops below this health fraction
     public static volatile boolean autoStopHostile = true;  // non-guard modes stop when a hostile gets close
@@ -125,6 +125,9 @@ public final class Config {
     public static volatile boolean guardRetreat = true;     // Vigia ativo + arma a distancia: recua de inimigos que chegam perto
     public static volatile int guardRetreatTiles = 5;       // ...distancia (blocos) abaixo da qual recua
     public static volatile boolean autoEvade = false;       // sidestep hostile projectiles
+    public static volatile int protectFollowTiles = 4;      // Protecao: distancia que mantem do jogador protegido
+    public static volatile int protectRangeTiles = 10;      // Protecao: ataca inimigos a ate esta distancia do jogador protegido
+    public static volatile boolean guardAutoWeapon = true;  // Vigia: escolhe arma de curto / medio / longo alcance conforme a distancia (usa toda a barra)
     public static volatile boolean guardMove = false;       // Vigia ativo: persegue inimigos (corpo a corpo) / mantem distancia (a distancia)
     public static volatile int guardChaseTiles = 10;        // Vigia ativo: distancia maxima para notar inimigos
     public static volatile int autoLeashTiles = 12;         // roam: max distance from the starting point
@@ -265,7 +268,9 @@ public final class Config {
         potionHealth = clamp(potionHealth, 0.05f, 0.9f);
         eatHunger = clamp(eatHunger, 0f, 0.9f);
         manaThreshold = clamp(manaThreshold, 0.05f, 0.9f);
-        autoMode = clamp(autoMode, MODE_GUARD, MODE_ROAM);
+        autoMode = clamp(autoMode, MODE_GUARD, MODE_PROTECT);
+        protectFollowTiles = clamp(protectFollowTiles, 2, 15);
+        protectRangeTiles = clamp(protectRangeTiles, 4, 25);
         autoStopHealth = clamp(autoStopHealth, 0.1f, 0.9f);
         autoHostileTiles = clamp(autoHostileTiles, 2, 30);
         guardRange = clamp(guardRange, 0, 1200);

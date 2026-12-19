@@ -32,6 +32,7 @@ import soloassist.ui.Panels;
  *   MODE_GUARD  - stands still and attacks hostiles that come into reach of the held weapon.
  *   MODE_FISH   - cast, reel, cast again with the rod in hand.
  *   MODE_GATHER - stands still and mines ores / chops trees within tool reach.
+ *   MODE_PROTECT- follows the nearest other player and fights hostiles that come near them (like the active guard).
  *   MODE_ROAM   - EXPERIMENTAL: walks to ores, trees and dropped items inside a leash radius of the start point.
  */
 public final class Autonomous {
@@ -60,6 +61,7 @@ public final class Autonomous {
             case Config.MODE_FISH: return "Pesca";
             case Config.MODE_GATHER: return "Coleta parada";
             case Config.MODE_ROAM: return "Coleta andando";
+            case Config.MODE_PROTECT: return "Protecao";
             default: return "-";
         }
     }
@@ -76,7 +78,7 @@ public final class Autonomous {
 
     /** @return true when the mode started. Refuses (with a chat line) while the master switch is off. */
     public static boolean start(Ctx c, int mode) {
-        if (mode < Config.MODE_GUARD || mode > Config.MODE_ROAM) return false;
+        if (mode < Config.MODE_GUARD || mode > Config.MODE_PROTECT) return false;
         if (!Config.automation) {
             Hooks.chat(c, "Ligue a automacao (" + Keys.BINDS[Keys.AUTOMATION].keyName() + ") antes de iniciar um modo autonomo.");
             return false;
@@ -134,7 +136,7 @@ public final class Autonomous {
         else if (ticksActive > GRACE_TICKS && Keys.userMoving()) why = "voce se moveu";
         else if (ticksActive > GRACE_TICKS && Keys.userClicking()) why = "voce clicou";
         else if (me.getHealthPercent() < Config.autoStopHealth) why = "vida baixa";
-        else if (mode != Config.MODE_GUARD && Config.autoStopHostile
+        else if (mode != Config.MODE_GUARD && mode != Config.MODE_PROTECT && Config.autoStopHostile
                 && Act.nearestHostile(me, Config.autoHostileTiles * 32, false) != null) why = "inimigo por perto";
         if (why != null) { stop(c, why); return; }
 
@@ -144,6 +146,7 @@ public final class Autonomous {
             case Config.MODE_FISH: end = stepFish(c); break;
             case Config.MODE_GATHER: end = stepGather(c); break;
             case Config.MODE_ROAM: end = stepRoam(c); break;
+            case Config.MODE_PROTECT: end = stepProtect(c); break;
             default: end = "modo desconhecido"; break;
         }
         if (end != null) stop(c, end);
@@ -225,6 +228,8 @@ public final class Autonomous {
     private static void resetRun() {
         guardTarget = null;
         guardChaseTicks = 0;
+        protectId = -1;
+        protectPickTick = 0;
         badMobs.clear();
         guardScanTick = guardEngageTick = 0;
         gPath = null;
@@ -242,8 +247,9 @@ public final class Autonomous {
     private static String cannotStart(Ctx c, int mode) {
         switch (mode) {
             case Config.MODE_GUARD:
+            case Config.MODE_PROTECT:
                 if (Combat.holdingWeapon(c)) return null;
-                if (Config.autoBestWeapon && Combat.bestWeaponSlot(c) != -1) return null;
+                if (Config.guardAutoWeapon && Combat.bestWeaponSlot(c) != -1) return null;
                 return "segure uma arma";
             case Config.MODE_FISH:
                 return Fishing.blocker(c);
@@ -261,19 +267,47 @@ public final class Autonomous {
     }
 
     /** Each step returns null to keep going or a pt-BR reason to stop. Use InputFake owner AUTONOMOUS only. */
-    private static String stepGuard(Ctx c) {
+    private static final String WAIT = "\u0000wait";
+    private static int noAmmoTicks;
+
+    /**
+     * Shared by Vigia and Protecao: makes sure the hand holds a weapon that can fire. @return null when it does,
+     * WAIT when this tick was spent fixing it, or a pt-BR reason to stop.
+     */
+    private static String weaponGate(Ctx c) {
         PlayerMob me = c.me;
         if (!Combat.holdingWeapon(c)) {
             // the hotbar keys are not a stop condition, so the item in hand can change under us
-            int best = Config.autoBestWeapon ? Combat.bestWeaponSlot(c) : -1;
+            int best = Config.guardAutoWeapon ? Combat.bestWeaponSlot(c) : -1;
             if (best == -1) return "sem arma na mao";
             Act.selectHotbar(me, best);
-            return null;
+            return WAIT;
         }
-        if (Config.guardMove) return stepGuardMobile(c);
+        if (!Combat.canUse(me, Act.heldItem(me))) {
+            // out of ammo or mana: another weapon, or wait a few seconds for mana, then give up
+            int alt = Config.guardAutoWeapon ? Combat.bestWeaponSlot(c) : -1;
+            if (alt != -1 && alt != me.getSelectedSlot()) { Act.selectHotbar(me, alt); return WAIT; }
+            setStatus("sem municao ou mana");
+            InputFake.move(A, 0, 0);
+            return ++noAmmoTicks > 100 ? "sem municao ou mana" : WAIT;
+        }
+        noAmmoTicks = 0;
+        return null;
+    }
+
+    private static String stepGuard(Ctx c) {
+        PlayerMob me = c.me;
+        String gate = weaponGate(c);
+        if (gate != null) return gate == WAIT ? null : gate;
+        if (Config.guardMove) {
+            anchorX = startX;
+            anchorY = startY;
+            anchorLeash = Config.autoLeashTiles * 32f;
+            return stepGuardMobile(c, null);
+        }
         if (guardTarget != null) {
             if (ticksActive < guardEngageTick) return null;
-            if (Combat.autoWeapon(c, guardTarget)) { guardEngageTick = ticksActive + 3; return null; } // let the swap settle
+            if (Combat.autoWeapon(c, guardTarget, Config.guardAutoWeapon)) { guardEngageTick = ticksActive + 3; return null; } // let the swap settle
             if (Combat.attack(c, A, guardTarget)) return null;
             guardTarget = null;
             dropAttackInput();
@@ -281,7 +315,7 @@ public final class Autonomous {
         }
         if (ticksActive < guardScanTick) return null;
         guardScanTick = ticksActive + 4;
-        int reach = Combat.maxWeaponReach(c);
+        int reach = Combat.maxWeaponReach(c, Config.guardAutoWeapon);
         // never walks, so looking further than the weapons reach is pointless; the margin covers big hit boxes
         int range = Config.guardRange > 0 ? Math.min(Config.guardRange, reach + 48) : reach + 48;
         Mob m = Act.nearestHostile(me, range, true);
@@ -299,28 +333,32 @@ public final class Autonomous {
     private static int guardChaseTicks;
 
     /** Vigia ativo: chase melee targets, kite ranged ones, walk back to the start point when idle. */
-    private static String stepGuardMobile(Ctx c) {
+    private static String stepGuardMobile(Ctx c, PlayerMob protectee) {
         PlayerMob me = c.me;
         if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento";
         if (ticksActive % 200 == 0) badMobs.clear();
         if (guardTarget != null) {
             boolean drop = guardTarget.removed() || !guardTarget.isHostile || guardTarget.getLevel() != me.getLevel();
             if (!drop && ++guardChaseTicks > 300) { badMobs.add(guardTarget.getUniqueID()); drop = true; } // cannot get to it
-            if (!drop && !inLeash((int) Math.floor(guardTarget.x / 32f), (int) Math.floor(guardTarget.y / 32f))) drop = true;
+            if (!drop && !inAnchor((int) Math.floor(guardTarget.x / 32f), (int) Math.floor(guardTarget.y / 32f))) drop = true;
             if (drop) { guardTarget = null; dropAttackInput(); }
         }
         if (guardTarget == null) {
-            Mob m = ticksActive < guardScanTick ? null : Act.nearestHostile(me, Config.guardChaseTiles * 32, false);
+            Mob m = ticksActive < guardScanTick ? null
+                    : (protectee != null ? Act.nearestHostile(me, protectee.x, protectee.y, Config.protectRangeTiles * 32, false)
+                            : Act.nearestHostile(me, Config.guardChaseTiles * 32, false));
             if (ticksActive >= guardScanTick) guardScanTick = ticksActive + 4;
             if (m != null && (badMobs.contains(m.getUniqueID())
-                    || !inLeash((int) Math.floor(m.x / 32f), (int) Math.floor(m.y / 32f)))) m = null;
+                    || !inAnchor((int) Math.floor(m.x / 32f), (int) Math.floor(m.y / 32f)))) m = null;
             if (m == null) {
-                float hx = startX - me.x, hy = startY - me.y;
-                if (hx * hx + hy * hy > 48f * 48f) {
-                    if (walkTo(c, startX, startY, SAME_TILE)) setStatus("voltando ao ponto");
-                    else { InputFake.move(A, 0, 0); setStatus("sem caminho de volta"); }
+                float hx = anchorX - me.x, hy = anchorY - me.y;
+                float hold = protectee != null ? Config.protectFollowTiles * 32f : 48f;
+                String name = protectee != null ? protectee.getDisplayName() : null;
+                if (hx * hx + hy * hy > hold * hold) {
+                    if (walkTo(c, anchorX, anchorY, protectee != null ? NEAR_TILE : SAME_TILE)) setStatus(protectee != null ? "seguindo " + name : "voltando ao ponto");
+                    else { InputFake.move(A, 0, 0); setStatus(protectee != null ? "sem caminho ate " + name : "sem caminho de volta"); }
                 }
-                else { InputFake.move(A, 0, 0); setStatus("vigiando"); }
+                else { InputFake.move(A, 0, 0); setStatus(protectee != null ? "protegendo " + name : "vigiando"); }
                 return null;
             }
             guardTarget = m;
@@ -330,7 +368,7 @@ public final class Autonomous {
         }
         if (ticksActive < guardEngageTick) return null;
         Mob t = guardTarget;
-        if (Combat.autoWeapon(c, t)) { guardEngageTick = ticksActive + 3; return null; } // short / long range weapon for this distance
+        if (Combat.autoWeapon(c, t, Config.guardAutoWeapon)) { guardEngageTick = ticksActive + 3; return null; } // short / long range weapon for this distance
         boolean ranged = Act.heldItem(me) != null && Act.heldItem(me).item instanceof necesse.inventory.item.toolItem.projectileToolItem.ProjectileToolItem;
         java.awt.Rectangle hb = t.getHitBox();
         float tx = hb.x + hb.width / 2f, ty = hb.y + hb.height / 2f;
@@ -338,7 +376,7 @@ public final class Autonomous {
         double dist = Math.sqrt(dx * dx + dy * dy);
         boolean can = Combat.attack(c, A, t);
         int reach = Combat.weaponReach(c);
-        if (ranged && Config.guardRetreat && !Combat.hasMeleeOption(c) && dist < Config.guardRetreatTiles * 32) {
+        if (ranged && Config.guardRetreat && !Combat.hasMeleeOption(c, Config.guardAutoWeapon) && dist < Config.guardRetreatTiles * 32) {
             // too close for a ranged weapon: step away, never into a wall or out of the leash radius
             int rx = dx > 8 ? -1 : (dx < -8 ? 1 : 0), ry = dy > 8 ? -1 : (dy < -8 ? 1 : 0);
             if (!retreatOk(me, rx, ry)) {
@@ -364,7 +402,52 @@ public final class Autonomous {
     private static boolean retreatOk(PlayerMob me, int dx, int dy) {
         if (dx == 0 && dy == 0) return false;
         if (Evade.blocked(me.getLevel(), me, dx, dy)) return false;
-        return inLeash((int) Math.floor((me.x + dx * 32f) / 32f), (int) Math.floor((me.y + dy * 32f) / 32f));
+        return inAnchor((int) Math.floor((me.x + dx * 32f) / 32f), (int) Math.floor((me.y + dy * 32f) / 32f));
+    }
+
+    // Vigia ativo / Protecao work around an anchor: the start point, or the player being protected.
+    private static float anchorX, anchorY, anchorLeash;
+    private static int protectId = -1, protectPickTick;
+
+    private static boolean inAnchor(int tx, int ty) {
+        float dx = tx * 32 + 16 - anchorX, dy = ty * 32 + 16 - anchorY;
+        return dx * dx + dy * dy <= anchorLeash * anchorLeash;
+    }
+
+    /** Protecao: follows the nearest other player and fights what comes near them, like the active guard. */
+    private static String stepProtect(Ctx c) {
+        String gate = weaponGate(c);
+        if (gate != null) return gate == WAIT ? null : gate;
+        if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento";
+        PlayerMob p = protectee(c);
+        if (p == null) {
+            guardTarget = null;
+            dropAttackInput();
+            InputFake.move(A, 0, 0);
+            setStatus("sem jogador para proteger");
+            return null;
+        }
+        anchorX = p.x;
+        anchorY = p.y;
+        anchorLeash = (Config.protectRangeTiles + 3) * 32f;
+        return stepGuardMobile(c, p);
+    }
+
+    /** Nearest other player on this level; sticks with the current one unless another is clearly closer. */
+    private static PlayerMob protectee(Ctx c) {
+        PlayerMob me = c.me, cur = null, best = null;
+        float curSq = Float.MAX_VALUE, bestSq = Float.MAX_VALUE;
+        for (java.util.Iterator<necesse.engine.network.client.ClientClient> it = c.client.streamClients().iterator(); it.hasNext();) {
+            necesse.engine.network.client.ClientClient cc = it.next();
+            PlayerMob p = cc == null ? null : cc.playerMob;
+            if (p == null || p == me || p.removed() || cc.isDead() || p.getLevel() != c.level) continue;
+            float dx = p.x - me.x, dy = p.y - me.y, sq = dx * dx + dy * dy;
+            if (p.getUniqueID() == protectId) { cur = p; curSq = sq; }
+            if (sq < bestSq) { bestSq = sq; best = p; }
+        }
+        if (cur != null && (best == cur || bestSq > curSq * 0.5625f || ticksActive - protectPickTick < 20)) return cur; // 0.75 distance
+        if (best != null) { protectId = best.getUniqueID(); protectPickTick = ticksActive; }
+        return best;
     }
 
     // ------------------------------------------------------------------ walking around obstacles (Vigia ativo)

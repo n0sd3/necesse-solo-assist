@@ -98,13 +98,18 @@ public final class Act {
      * target; with {@code needLos} only mobs in line of sight. Null when none.
      */
     public static Mob nearestHostile(PlayerMob me, int range, boolean needLos) {
+        return nearestHostile(me, me.x, me.y, range, needLos);
+    }
+
+    /** Same, measured from a level position (e.g. another player being protected) instead of from {@code me}. */
+    public static Mob nearestHostile(PlayerMob me, float cx, float cy, int range, boolean needLos) {
         Mob best = null;
         long bestSq = (long) range * range;
         Mob mount = me.getMount();
         for (Mob m : me.getLevel().entityManager.mobs) {
             if (m == null || m == me || m == mount || !m.isHostile || m.removed() || !m.isVisible()) continue;
             Rectangle r = m.getSelectBox();
-            long dx = (long) (r.x + r.width / 2 - me.x), dy = (long) (r.y + r.height / 2 - me.y);
+            long dx = (long) (r.x + r.width / 2 - cx), dy = (long) (r.y + r.height / 2 - cy);
             long sq = dx * dx + dy * dy;
             if (sq > bestSq) continue;
             if (!m.canBeTargeted(me, me.getNetworkClient())) continue;

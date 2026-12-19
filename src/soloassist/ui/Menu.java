@@ -472,12 +472,12 @@ public final class Menu {
             hint("Um modo autonomo joga sozinho ate voce mexer: qualquer tecla de movimento, clique do mouse, menu aberto, "
                     + "vida baixa ou troca de mapa para o modo na hora. Precisa da chave geral da automacao ligada.");
             gap(4);
-            String[] modes = new String[Config.MODE_ROAM - Config.MODE_GUARD + 1];
-            for (int m = Config.MODE_GUARD; m <= Config.MODE_ROAM; m++) {
+            String[] modes = new String[Config.MODE_PROTECT - Config.MODE_GUARD + 1];
+            for (int m = Config.MODE_GUARD; m <= Config.MODE_PROTECT; m++) {
                 modes[m - Config.MODE_GUARD] = Autonomous.modeName(m) + (m == Config.MODE_ROAM ? " (experimental)" : "");
             }
             pick("autoMode", "Modo", modes, Config.MODE_GUARD,
-                    "Vigia: parado, ataca inimigos ao alcance. Pesca: lanca e puxa a linha. Coleta parada: minerios e "
+                    "Vigia: parado, ataca inimigos ao alcance. Protecao: segue o jogador mais proximo e ataca o que chegar perto dele. Pesca: lanca e puxa a linha. Coleta parada: minerios e "
                             + "arvores ao alcance. Coleta andando: anda ate eles dentro do raio (experimental, pode travar).");
             startShownActive = Autonomous.isActive();
             startButton = buttonAt(8, y, startLabel(startShownActive), 200, ButtonColor.GREEN,
@@ -494,12 +494,18 @@ public final class Menu {
                     "Da um passo para o lado quando um projetil inimigo vai te acertar. Seu proprio movimento tem prioridade.");
             header("Vigia");
             slider("guardRange", "Alcance (0 = alcance da arma)", 0, 1200, " px");
+            check("guardAutoWeapon", "Usar toda a barra: arma de curto, medio e longo alcance",
+                    "O Vigia troca de arma conforme a distancia do inimigo e enxerga ate o maior alcance entre as armas da barra. "
+                            + "Sem municao ou mana, usa outra arma; sem nenhuma, espera 5 s e para.");
             check("guardMove", "Vigia ativo: andar ate inimigos / manter distancia",
                     "Corpo a corpo persegue; arma a distancia recua se chegarem perto. Volta ao ponto inicial. Usa o raio de Coleta.");
             slider("guardChaseTiles", "Distancia para notar inimigos", 3, 25, " blocos");
             check("guardRetreat", "Vigia ativo com arma a distancia: recuar de inimigos proximos",
                     "Da passos para longe do alvo, sem sair do raio de Coleta e sem andar para dentro de parede.");
             slider("guardRetreatTiles", "Recuar abaixo de", 2, 12, " blocos");
+            header("Protecao");
+            slider("protectFollowTiles", "Distancia que mantem do jogador", 2, 15, " blocos");
+            slider("protectRangeTiles", "Ataca inimigos a ate", 4, 25, " blocos do jogador");
             header("Coleta");
             check("autoOres", "Minerios", null);
             check("autoTrees", "Arvores", null);
