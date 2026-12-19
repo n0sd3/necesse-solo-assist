@@ -68,6 +68,8 @@ public final class Config {
     public static volatile boolean radarLegend = true;    // text line under the radar
 
     // ------------------------------------------------------------------ aim assist / combat
+    public static final int AIM_MODE_HOLD = 0, AIM_MODE_TOGGLE = 1;
+    public static volatile int aimMode = AIM_MODE_HOLD;   // hold the aim key, or press it to switch aiming on / off
     public static volatile int aimRadius = 110;           // level pixels around the cursor
     public static volatile boolean aimLead = true;
     public static volatile boolean aimRing = true;        // faint circle around the cursor while the key is held
@@ -249,6 +251,7 @@ public final class Config {
         radarRangeTiles = clamp(radarRangeTiles, 10, 80);
         radarSize = clamp(radarSize, 100, 400);
         aimRadius = clamp(aimRadius, 20, 400);
+        aimMode = clamp(aimMode, AIM_MODE_HOLD, AIM_MODE_TOGGLE);
         aimPriority = clamp(aimPriority, 0, 4);
         aimStrength = clamp(aimStrength, 0, 100);
         potionHealth = clamp(potionHealth, 0.05f, 0.9f);

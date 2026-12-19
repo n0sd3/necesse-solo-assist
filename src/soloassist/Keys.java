@@ -54,7 +54,7 @@ public final class Keys {
             new Bind(BEST_WEAPON, "keyBestWeapon", "Trocar para a melhor arma", ACTION),
             new Bind(QUICK_STACK, "keyQuickStack", "Guardar nos baus proximos", ACTION),
             new Bind(SORT_INV, "keySortInv", "Organizar inventario", ACTION),
-            new Bind(AIM_HOLD, "keyAimHold", "Mirar (segurar)", HOLD),
+            new Bind(AIM_HOLD, "keyAimHold", "Mirar (segurar / ligar-desligar)", HOLD),
             new Bind(GATHER_HOLD, "keyGatherHold", "Coletar (segurar)", HOLD),
             new Bind(PANIC, "keyPanic", "PANICO (desativa tudo)", ACTION),
             new Bind(TARGET_LOCK, "keyTargetLock", "Travar alvo (mirar)", ACTION),
@@ -64,6 +64,8 @@ public final class Keys {
     /** True while the menu waits for a key press for a rebind: every hotkey is ignored. Set by ui/Menu. */
     public static volatile boolean capturing;
     private static boolean primed;
+    // aim mode "toggle": a press of the aim key (with a weapon in hand) latches aiming on or off
+    private static boolean aimLatched, aimKeyWas;
 
     private Keys() {}
 
@@ -78,6 +80,7 @@ public final class Keys {
             for (int i = 0; i < BINDS.length; i++) { int k = BINDS[i].key(); BINDS[i].was = k != -1 && in.isKeyDown(k); }
             return;
         }
+        try { pollAimLatch(c, in, blocked); } catch (Throwable t) { Hooks.report(18, "mira", t); }
         for (int i = 0; i < BINDS.length; i++) {
             Bind b = BINDS[i];
             if (b.kind == HOLD) continue;
@@ -93,6 +96,22 @@ public final class Keys {
         }
         if (changed) Config.save();
     }
+
+    private static void pollAimLatch(Ctx c, Input in, boolean blocked) {
+        int key = BINDS[AIM_HOLD].key();
+        boolean down = key != -1 && in.isKeyDown(key);
+        boolean pressed = down && !aimKeyWas;
+        aimKeyWas = down;
+        if (Config.aimMode != Config.AIM_MODE_TOGGLE || Panic.on) { aimLatched = false; return; }
+        // the key is shared with the gather key: it only latches the aim while a weapon is in hand
+        if (pressed && !blocked && Config.aimAssist && soloassist.auto.Combat.holdingWeapon(c)) {
+            aimLatched = !aimLatched;
+            say(c, "Mira", aimLatched);
+        }
+    }
+
+    /** Drops a latched aim (world exit, panic). */
+    public static void resetAim() { aimLatched = false; }
 
     /** @return true when a persisted setting changed. */
     private static boolean fire(Ctx c, int index) {
@@ -132,7 +151,11 @@ public final class Keys {
         return !capturing && !FormTypingComponent.isCurrentlyTyping() && held(b.key());
     }
 
-    public static boolean aimHeld() { return held(BINDS[AIM_HOLD]); }
+    /** Aim is on: the aim key is held (hold mode) or aiming was latched on with a press (toggle mode). */
+    public static boolean aimHeld() {
+        if (Config.aimMode == Config.AIM_MODE_TOGGLE) return aimLatched && !capturing && !FormTypingComponent.isCurrentlyTyping();
+        return held(BINDS[AIM_HOLD]);
+    }
 
     public static boolean gatherHeld() { return held(BINDS[GATHER_HOLD]); }
 

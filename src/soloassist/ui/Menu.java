@@ -295,7 +295,7 @@ public final class Menu {
             check("esp", "ESP (vida e nomes dos inimigos)", null);
             check("radar", "Radar (minerios, baus e criaturas)", null);
             check("panel", "Painel de informacoes", null);
-            check("aimAssist", "Aim assist", "So age enquanto a tecla de mirar esta segurada, com uma arma na mao.");
+            check("aimAssist", "Aim assist", "So age com a mira ativa (tecla segurada ou ligada, conforme o modo), com uma arma na mao.");
             check("colony", "Alertas da colonia", null);
             check("automation", "Automacao (chave geral)",
                     "Liga ou desliga todas as automacoes de uma vez. As opcoes ficam na aba Automacao.");
@@ -377,6 +377,9 @@ public final class Menu {
         private void buildCombat() {
             page(2);
             header("Mira");
+            pick("aimMode", "Como mirar", new String[] {"Segurar a tecla", "Ligar / desligar"}, Config.AIM_MODE_HOLD,
+                    "Segurar: mira so enquanto a tecla de mirar esta apertada. Ligar/desligar: um aperto liga a mira, outro desliga "
+                            + "(so vale com uma arma na mao; trocar de mundo desliga).");
             check("aimAssist", "Aim assist",
                     "Segurando a tecla de mirar com uma arma na mao, o ataque vai para o inimigo mais proximo do cursor.");
             slider("aimRadius", "Raio em volta do cursor", 20, 400, " px");

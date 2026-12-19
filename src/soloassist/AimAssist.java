@@ -145,6 +145,7 @@ public final class AimAssist {
 
     /** Client thread, whenever Ctx.current() stops being available (menu, level change, respawn). */
     public static void onLeftWorld() {
+        Keys.resetAim();
         scanLevel = null;
         scanResult = null;
         targetUniqueID = -1;
