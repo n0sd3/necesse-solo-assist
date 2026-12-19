@@ -58,6 +58,15 @@ keys; default off) and 2.5 re-summon (borrows the hotbar slot, swaps back), 2.4 
 it was exercised in game. Open questions: do ground-area outlines cover every boss; does `tryAttack` on a summon item
 really summon; are the equipped abilities defensive.
 
+**Etapa 3 + HUD rework (2026-12-19, core jar only):** `InfoPanel` no longer is one big panel. It now draws on top of the
+game's own HUD: "Vida/Fome %" next to the bars (rect from `MainGame.getStatusDrawBox`), X/Y + biome under the minimap
+(`formManager.minimap`), a line above the hotbar (`formManager.toolbar`: day/time, DPS, damage taken, target) and a small
+panel (`Panels.INFO`) listing only active features. New `CombatPanel` (`Panels.BOSS`): boss hp / your DPS on it / time to
+kill, else last-fight summary; `Dps` tracks fights (start on first hit, end after 6 s) and prints one chat line.
+Not done from plan stage 3: 3.4 checklist (no boss-summon item class found in the jar) and 3.5 equipment sets.
+Buffs list removed (the game already shows them); old `infoBuffs/infoHunger/infoMaxBuffs` keys are gone from Config.
+Untested in game: exact placement of the extras next to the bars / minimap / hotbar.
+
 ## Current progress
 
 - **v1** (ESP, radar, info panel + DPS meter, hold-to-aim assist, auto potion/eat/reel, colony alerts) was injected

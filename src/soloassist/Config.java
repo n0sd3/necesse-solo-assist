@@ -36,16 +36,21 @@ public final class Config {
     public static volatile int radarX = -1, radarY = -1, radarScale = 100;
     public static volatile int colonyX = -1, colonyY = -1, colonyScale = 100;
     public static volatile int statusX = -1, statusY = -1, statusScale = 100;
+    public static volatile int bossX = -1, bossY = -1, bossScale = 100;
     public static volatile int menuX = -1, menuY = -1;
 
-    // ------------------------------------------------------------------ info panel
-    public static volatile boolean infoWorld = true;    // time, day, coordinates, biome
-    public static volatile boolean infoDps = true;
-    public static volatile boolean infoTarget = true;   // hovered / last hit mob
-    public static volatile boolean infoBuffs = true;
-    public static volatile boolean infoHunger = true;
-    public static volatile boolean infoKeys = true;     // feature on/off line with the hotkeys
-    public static volatile int infoMaxBuffs = 8;
+    // ------------------------------------------------------------------ information (InfoPanel)
+    // Spread over the game's own HUD: percentages next to the health / food bars, position under the minimap, a line
+    // above the hotbar, plus one small panel that only lists the features that are on.
+    public static volatile boolean infoVitals = true;   // "Vida 100%" / "Fome 82%" next to the game's bars
+    public static volatile boolean infoCoords = true;   // X / Y and biome under the minimap
+    public static volatile boolean infoWorld = true;    // day and time, in the line above the hotbar
+    public static volatile boolean infoDps = true;      // ...your DPS
+    public static volatile boolean infoDamageTaken = true; // ...damage you are taking and who hit you
+    public static volatile boolean infoTarget = true;   // ...hovered / last hit mob
+    public static volatile boolean infoKeys = true;     // panel that lists the active features and their hotkeys
+    public static volatile boolean bossPanel = true;    // boss health, your DPS on it, time to kill; summary of the last fight
+    public static volatile boolean fightSummary = true; // one chat line when a fight ends
 
     // ------------------------------------------------------------------ ESP
     public static final int ESP_MINIMAL = 0, ESP_NORMAL = 1, ESP_FULL = 2;
@@ -132,7 +137,6 @@ public final class Config {
     public static volatile boolean defUseSet = true;        // emergency: the armor set bonus ability
     public static volatile boolean defUseTrinket = true;    // emergency: the trinket ability
     public static volatile boolean defResummon = false;     // use the summon item again when summons are missing, out of combat
-    public static volatile boolean infoDamageTaken = true;  // incoming damage line in the info panel
 
     // ------------------------------------------------------------------ hotkeys (InputID key codes, -1 = none)
     // Letters only: free in vanilla (H I K L N O P U Y) and present on a laptop keyboard. F7/F10/F11 are hard-coded.
@@ -244,7 +248,7 @@ public final class Config {
         radarScale = clamp(radarScale, 60, 250);
         colonyScale = clamp(colonyScale, 60, 200);
         statusScale = clamp(statusScale, 60, 200);
-        infoMaxBuffs = clamp(infoMaxBuffs, 0, 30);
+        bossScale = clamp(bossScale, 60, 200);
         espDetail = clamp(espDetail, ESP_MINIMAL, ESP_FULL);
         espLabels = clamp(espLabels, 0, 30);
         espRange = clamp(espRange, 200, 4000);

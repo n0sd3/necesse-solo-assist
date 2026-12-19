@@ -32,6 +32,28 @@ public final class Dps {
     private static final HashMap<String, Integer> takenBy = new HashMap<String, Integer>(); // guarded by TAKEN
     private static int takenTotal;                                                         // guarded by TAKEN
 
+    /** Damage dealt to bosses only (guarded by TRACKER). */
+    public static final DPSTracker BOSS = new DPSTracker();
+
+    // ---- fight bookkeeping, all guarded by TRACKER. A fight starts with the first hit dealt or taken and ends after
+    // FIGHT_GAP_MS of world time without one.
+    private static final long FIGHT_GAP_MS = 6000L;
+    private static boolean fightActive, fatiguePrev;
+    private static long fightStart, fightLast;
+    private static int fightDealt, fightTaken, fightBiggest, fightPotions;
+    private static String fightBiggestSrc;
+    private static final HashMap<String, Integer> fightBy = new HashMap<String, Integer>();
+    /** Last finished fight (read by InfoPanel through lastFight()). */
+    public static final class Summary {
+        public long seconds;
+        public int dealt, taken, biggest, potions, dps;
+        public String biggestSrc;
+        public String[] srcNames = new String[0];
+        public int[] srcDamage = new int[0];
+        public long endedAtMillis;
+    }
+    private static volatile Summary last;
+
     private static int peak;            // guarded by TRACKER
     // guarded by TRACKER; everything resets when another world is loaded. Weak so a closed world is not pinned.
     private static WeakReference<Client> owner;
@@ -55,10 +77,99 @@ public final class Dps {
                 checkOwner(c);
                 TRACKER.tick(now); // prune on insert: current() is not called while the panel is hidden
                 TRACKER.addHit(now, e.damage);
+                if (mob.isBoss()) { BOSS.tick(now); BOSS.addHit(now, e.damage); }
+                fightTouch(now);
+                fightDealt += e.damage;
+                String src = sourceName(me, attacker);
+                if (e.damage > fightBiggest) { fightBiggest = e.damage; fightBiggestSrc = src; }
+                Integer old = fightBy.get(src);
+                if (fightBy.size() < 16 || old != null) fightBy.put(src, (old == null ? 0 : old) + e.damage);
             }
             lastHitMobUniqueID = mob.getUniqueID();
             lastHitTime = now;
         } catch (Throwable t) { Hooks.report(7, "dps", t); }
+    }
+
+    /** Holds TRACKER. */
+    private static void fightTouch(long now) {
+        if (!fightActive) {
+            fightActive = true;
+            fightStart = now;
+            fightDealt = fightTaken = fightBiggest = fightPotions = 0;
+            fightBiggestSrc = null;
+            fatiguePrev = true; // a potion already running is not counted
+            fightBy.clear();
+        }
+        fightLast = now;
+    }
+
+    /** Where damage dealt by the player comes from: held weapon, minions, or effects with no owner (poison, fire). */
+    private static String sourceName(PlayerMob me, Attacker a) {
+        try {
+            if (a instanceof Mob && ((Mob) a).isSummoned) return "Invocacoes";
+            if (a instanceof PlayerMob || a instanceof necesse.entity.projectile.Projectile) {
+                necesse.inventory.InventoryItem it = me.getInv().main.getItem(me.getSelectedSlot());
+                if (it != null && it.item != null) {
+                    String n = it.getItemDisplayName();
+                    if (n != null && !n.isEmpty()) return n;
+                }
+                return "Arma";
+            }
+        } catch (Throwable t) { /* fall through */ }
+        return "Efeitos";
+    }
+
+    /** 20 Hz, client thread: ends a fight after a quiet spell and counts health potions drunk during it. */
+    public static void tickFight(Ctx c) {
+        if (c.client.worldEntity == null) return;
+        long now = c.client.worldEntity.getTime();
+        boolean fat = c.me.buffManager.hasBuff(necesse.engine.registries.BuffRegistry.Debuffs.HEALTH_POT_FATIGUE);
+        Summary done = null;
+        synchronized (TRACKER) {
+            checkOwner(c.client);
+            if (!fightActive) { fatiguePrev = fat; return; }
+            if (fat && !fatiguePrev) fightPotions++;
+            fatiguePrev = fat;
+            if (now - fightLast < FIGHT_GAP_MS && now >= fightLast) return;
+            fightActive = false;
+            long dur = Math.max(1L, (fightLast - fightStart) / 1000L);
+            if (fightDealt + fightTaken <= 0 || dur < 3L) return;
+            Summary s = new Summary();
+            s.seconds = dur;
+            s.dealt = fightDealt;
+            s.taken = fightTaken;
+            s.biggest = fightBiggest;
+            s.biggestSrc = fightBiggestSrc;
+            s.potions = fightPotions;
+            s.dps = (int) (fightDealt / dur);
+            java.util.ArrayList<java.util.Map.Entry<String, Integer>> es = new java.util.ArrayList<java.util.Map.Entry<String, Integer>>(fightBy.entrySet());
+            java.util.Collections.sort(es, new java.util.Comparator<java.util.Map.Entry<String, Integer>>() {
+                public int compare(java.util.Map.Entry<String, Integer> a, java.util.Map.Entry<String, Integer> b) { return b.getValue().compareTo(a.getValue()); }
+            });
+            int n = Math.min(3, es.size());
+            s.srcNames = new String[n];
+            s.srcDamage = new int[n];
+            for (int i = 0; i < n; i++) { s.srcNames[i] = es.get(i).getKey(); s.srcDamage[i] = es.get(i).getValue().intValue(); }
+            s.endedAtMillis = System.currentTimeMillis();
+            last = s;
+            done = s;
+        }
+        if (done != null && Config.fightSummary) {
+            Hooks.chat(c, "Luta: " + done.seconds + "s | causou " + done.dealt + " (" + done.dps + "/s) | recebeu " + done.taken
+                    + " | maior golpe " + done.biggest + " | pocoes " + done.potions);
+        }
+    }
+
+    public static Summary lastFight() { return last; }
+
+    /** Damage per second the player is dealing to bosses right now. */
+    public static int bossDps(Client c) {
+        if (c == null || c.worldEntity == null) return 0;
+        long now = c.worldEntity.getTime();
+        synchronized (TRACKER) {
+            BOSS.tick(now);
+            return BOSS.getDPS(now);
+        }
     }
 
     /** The local player was hit (client-side event of the singleplayer server's damage). */
@@ -77,6 +188,8 @@ public final class Dps {
             Integer old = takenBy.get(name);
             if (takenBy.size() < 64 || old != null) takenBy.put(name, (old == null ? 0 : old) + e.damage);
         }
+        // never inside the TAKEN block: checkOwner() takes TRACKER first and then TAKEN
+        synchronized (TRACKER) { fightTouch(now); fightTaken += e.damage; }
         lastAttacker = name;
         lastTakenDamage = e.damage;
         lastTakenTime = now;
@@ -144,6 +257,11 @@ public final class Dps {
         TRACKER.getDPS(Long.MAX_VALUE); // recomputes the cached value (0)
         lastHitMobUniqueID = -1;
         lastHitTime = Long.MIN_VALUE;
+        BOSS.tick(Long.MAX_VALUE);
+        BOSS.getDPS(Long.MAX_VALUE);
+        fightActive = false;
+        last = null;
+        fightBy.clear();
         synchronized (TAKEN) {
             TAKEN.tick(Long.MAX_VALUE);
             TAKEN.getDPS(Long.MAX_VALUE);

@@ -326,7 +326,8 @@ public final class Menu {
             check("watermark", "Marca d'agua no canto da tela", "Mostra que o Solo Assist esta carregado. Some no panico e ao descarregar.");
             check("panelsLocked", "Travar paineis",
                     "Travados, os paineis nao podem ser arrastados e os cliques passam por eles.");
-            panelScale("infoScale", "Tamanho do painel de informacoes", 200, Panels.INFO);
+            panelScale("infoScale", "Tamanho do painel de funcoes ativas", 200, Panels.INFO);
+            panelScale("bossScale", "Tamanho do painel de chefe", 200, Panels.BOSS);
             panelScale("radarScale", "Tamanho do radar", 250, Panels.RADAR);
             panelScale("colonyScale", "Tamanho dos alertas da colonia", 200, Panels.COLONY);
             panelScale("statusScale", "Tamanho do indicador do modo autonomo", 200, Panels.STATUS);
@@ -339,15 +340,18 @@ public final class Menu {
                         }
                     });
 
-            header("Painel de informacoes");
-            check("infoWorld", "Hora, dia, coordenadas e bioma", null);
-            check("infoDps", "Dano por segundo", null);
-            check("infoDamageTaken", "Dano recebido e quem te acertou", "DPS que voce esta levando e a ultima fonte de dano.");
-            check("infoTarget", "Alvo (criatura sob o cursor ou a ultima atingida)", null);
-            check("infoBuffs", "Efeitos ativos", null);
-            check("infoHunger", "Fome", null);
-            check("infoKeys", "Linha de recursos ligados e seus atalhos", null);
-            slider("infoMaxBuffs", "Maximo de efeitos listados", 0, 30, "");
+            header("Informacoes na tela");
+            check("panel", "Mostrar informacoes (chave geral)", "Liga e desliga tudo desta secao de uma vez.");
+            check("infoVitals", "Porcentagem de vida e fome ao lado das barras do jogo", null);
+            check("infoCoords", "Posicao e bioma embaixo do minimapa", null);
+            check("infoWorld", "Dia e hora acima da barra de itens", null);
+            check("infoDps", "... seu DPS", null);
+            check("infoDamageTaken", "... dano recebido e quem te acertou", "DPS que voce esta levando e a ultima fonte de dano.");
+            check("infoTarget", "... alvo (criatura sob o cursor ou a ultima atingida)", null);
+            check("infoKeys", "Painel so com as funcoes ativas e seus atalhos", "Lista apenas o que esta ligado.");
+            check("bossPanel", "Painel de chefe e resumo da ultima luta",
+                    "Vida do chefe, seu DPS nele e o tempo estimado para derrota-lo. Sem chefe, mostra o resumo da luta que acabou.");
+            check("fightSummary", "Resumo da luta no chat", "Uma linha no fim de cada luta: duracao, dano causado e recebido, maior golpe, pocoes.");
 
             header("ESP");
             pick("espDetail", "Nivel de detalhe", new String[] {"Minimo", "Normal", "Completo"}, Config.ESP_MINIMAL,

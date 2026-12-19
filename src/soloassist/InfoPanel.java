@@ -2,284 +2,203 @@ package soloassist;
 
 import java.awt.Color;
 import java.awt.Rectangle;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashSet;
-import necesse.engine.Settings;
-import necesse.engine.registries.BuffRegistry;
 import necesse.engine.util.GameUtils;
 import necesse.engine.world.WorldEntity;
 import necesse.entity.mobs.Mob;
-import necesse.entity.mobs.buffs.ActiveBuff;
-import necesse.entity.mobs.buffs.staticBuffs.Buff;
-import necesse.gfx.gameTexture.GameTexture;
+import necesse.gfx.forms.Form;
+import necesse.gfx.forms.MainGameFormManager;
+import necesse.gfx.forms.presets.MapForm;
 import necesse.level.maps.biomes.Biome;
 import soloassist.auto.Autonomous;
 import soloassist.ui.Panels;
 
 /**
- * Compact information panel on the shared Panels frame (draggable, scalable). Content is rebuilt at ~10 Hz and
- * the cached rows are drawn every frame, so the per-frame cost is a handful of text draws. Client thread only.
+ * Information drawn on top of the game's own HUD instead of in one big panel:
+ *  - "Vida 100%" / "Fome 82%" right next to the game's health and food bars,
+ *  - position and biome under the minimap,
+ *  - a line above the hotbar (day and time, DPS, damage taken, target),
+ *  - one small draggable panel that lists only the features that are switched on.
+ * Text is rebuilt at ~10 Hz and the cached strings are drawn every frame. Client thread only.
  */
 public final class InfoPanel {
     private static final int FONT = 12;
     private static final int ROW = 16;
-    private static final int ICON = 14;
-    private static final int BAR_ROW = 9;
-    private static final int BAR_H = 5;
-    private static final int SEP_ROW = 7;
-    private static final int GAP = 6;
-    private static final int MIN_W = 170;
+    private static final int VITAL_FONT = 14;
     private static final long REBUILD_NANOS = 100000000L;
-    private static final long TARGET_MEMORY_MS = 5000;
+    private static final long BOX_NANOS = 500000000L;
+    private static final long TARGET_MEMORY_MS = 5000, FIGHT_MEMORY_MS = 10000;
 
-    // Colour roles, resolved against the Box palette at draw time (the palette follows the panel style).
-    private static final int TEXT = 0, DIM = 1, GOOD = 2, WARN = 3, BAD = 4, ACCENT = 5;
+    private static final Color TEXT = new Color(240, 240, 240), DIM = new Color(190, 190, 190);
+    private static final Color GOOD = new Color(110, 220, 110), WARN = new Color(240, 200, 70), BAD = new Color(240, 90, 80);
 
-    private static final int K_TEXT = 0, K_BAR = 1, K_SEGS = 2, K_SEP = 3;
-
-    /** One row. Widths are measured in rebuild() with the scaled font. */
-    private static final class Line {
-        int kind = K_TEXT;
-        String text;
-        int role;
-        String right;       // right-aligned part of a text row
-        int rightRole;
-        int rightW;
-        float bar;
-        String[] segs;
-        int[] segRoles;
-        int[] segWidths;
-        ActiveBuff buff;    // icon in front of the text
-        GameTexture icon;   // or a plain style texture
-    }
-
-    private static final ArrayList<Line> lines = new ArrayList<Line>();
-    private static final Comparator<ActiveBuff> BUFF_ORDER = new Comparator<ActiveBuff>() {
-        @Override
-        public int compare(ActiveBuff a, ActiveBuff b) {
-            boolean da = isDebuff(a.buff), db = isDebuff(b.buff);
-            if (da != db) return da ? -1 : 1;
-            boolean ta = a.shouldDrawDuration(), tb = b.shouldDrawDuration();
-            if (ta != tb) return ta ? -1 : 1;
-            return Integer.compare(a.getDurationLeft(), b.getDurationLeft());
-        }
-    };
-
-    private static long lastBuild;
-    private static int builtScale = -1;
-    private static int contentW, contentH;
-    private static HashSet<Buff> knownDebuffs;
-    private static Color sepFrom, sepColor;
+    private static long lastBuild, lastBox;
+    private static Rectangle statusBox;
+    private static String health, food, coords, hotbar;
+    private static Color healthColor = TEXT, foodColor = TEXT, hotbarColor = TEXT;
+    private static final ArrayList<String> active = new ArrayList<String>();
+    private static int activeW;
 
     private InfoPanel() {}
 
     public static void drawHud(Ctx c) {
         long now = System.nanoTime();
-        int scale = Config.infoScale;
-        if (scale != builtScale || now - lastBuild >= REBUILD_NANOS) {
+        if (now - lastBuild >= REBUILD_NANOS) {
             lastBuild = now;
-            builtScale = scale;
             rebuild(c);
         }
-        if (lines.isEmpty()) return;
+        MainGameFormManager fm = c.game.formManager;
+        if (fm == null) return;
+        int hudW = c.window.getHudWidth(), hudH = c.window.getHudHeight();
 
-        int pad = Math.max(2, Math.round(Panels.PAD * Panels.scale(Panels.INFO)));
-        int w = contentW + pad * 2, h = contentH + pad * 2;
-        // The vanilla sidebar (quest/settlement trackers) hangs from (10,30) at the top-left and the toolbar sits
-        // at the bottom, so the default spot is 35% of the height, clear of the bottom strip.
+        if (Config.infoVitals) try { drawVitals(c, now, hudW); } catch (Throwable t) { Hooks.report(6, "info/vitais", t); }
+        if (Config.infoCoords && coords != null) try { drawCoords(fm, hudH); } catch (Throwable t) { Hooks.report(6, "info/coords", t); }
+        if (hotbar != null) try { drawHotbar(fm); } catch (Throwable t) { Hooks.report(6, "info/barra", t); }
+        if (Config.infoKeys) try { drawActive(c); } catch (Throwable t) { Hooks.report(6, "info/ativos", t); }
+    }
+
+    // ------------------------------------------------------------------ next to the game's bars
+
+    private static void drawVitals(Ctx c, long now, int hudW) {
+        if (health == null) return;
+        if (statusBox == null || now - lastBox >= BOX_NANOS) {
+            lastBox = now;
+            Rectangle r = c.game.getStatusDrawBox(c.me).getBoundingBox();
+            statusBox = r == null ? null : new Rectangle(r);
+        }
+        Rectangle box = statusBox;
+        if (box == null || box.width <= 0) return;
+        int wMax = Math.max(Draw.textWidth(health, VITAL_FONT), food == null ? 0 : Draw.textWidth(food, VITAL_FONT));
+        int x = box.x + box.width + 8;
+        if (x + wMax > hudW - 4) x = Math.max(2, box.x - wMax - 8); // no room on the right: put it on the left
+        Draw.text(health, x, box.y, VITAL_FONT, healthColor);
+        if (food != null) Draw.text(food, x, box.y + box.height - VITAL_FONT - 2, VITAL_FONT, foodColor);
+    }
+
+    // ------------------------------------------------------------------ minimap and hotbar
+
+    private static void drawCoords(MainGameFormManager fm, int hudH) {
+        MapForm mm = fm.minimap;
+        if (mm == null || mm.isHidden()) return;
+        Rectangle r = mm.getBoundingBox();
+        int y = r.y + r.height + 3;
+        if (y + FONT > hudH) return;
+        int w = Draw.textWidth(coords, FONT);
+        Draw.text(coords, r.x + r.width - w, y, FONT, TEXT);
+    }
+
+    private static void drawHotbar(MainGameFormManager fm) {
+        Form tb = fm.toolbar;
+        if (tb == null || tb.isHidden()) return;
+        Rectangle r = tb.getBoundingBox();
+        int w = Draw.textWidth(hotbar, FONT);
+        Draw.text(hotbar, r.x + (r.width - w) / 2, r.y - FONT - 6, FONT, hotbarColor);
+    }
+
+    // ------------------------------------------------------------------ list of active features
+
+    private static void drawActive(Ctx c) {
+        if (active.isEmpty()) return;
+        int id = Panels.INFO;
+        int font = Panels.s(id, FONT), row = Panels.s(id, ROW), pad = Panels.s(id, Panels.PAD);
+        int w = activeW * font / FONT + pad * 2;
+        int h = row * (active.size() + 1) + pad * 2;
         int hudH = c.window.getHudHeight();
-        int defY = Math.round(hudH * 0.35f);
-        if (defY + h > hudH - 110) defY = Math.max(30, hudH - 110 - h);
-
-        Panels.Box b = Panels.begin(c, Panels.INFO, w, h, 8, defY);
+        int defY = Math.max(30, Math.round(hudH * 0.35f));
+        Panels.Box b = Panels.begin(c, id, w, h, 8, defY);
         if (b == null) return;
-
-        int font = b.s(FONT), row = b.s(ROW), icon = b.s(ICON), gap = b.s(GAP);
-        int left = b.x + b.pad, innerW = b.w - b.pad * 2;
-        int textDy = Math.max(0, (row - font) / 2 - 1);
         int y = b.y + b.pad;
-        for (int i = 0; i < lines.size(); i++) {
-            Line l = lines.get(i);
-            if (l.kind == K_SEP) {
-                int sh = b.s(SEP_ROW);
-                Draw.fill(left, y + sh / 2, innerW, 1, separator(b.dim));
-                y += sh;
-            } else if (l.kind == K_BAR) {
-                int bh = b.s(BAR_H);
-                Draw.bar(left, y + 1, innerW, bh, l.bar, color(b, l.role));
-                y += b.s(BAR_ROW);
-            } else if (l.kind == K_SEGS) {
-                int sx = left;
-                for (int s = 0; s < l.segs.length; s++) {
-                    b.text(l.segs[s], sx, y + textDy, font, color(b, l.segRoles[s]));
-                    sx += l.segWidths[s] + gap;
-                }
-                y += row;
-            } else {
-                int tx = left;
-                if (l.buff != null || l.icon != null) {
-                    drawIcon(l, tx, y + (row - icon) / 2, icon);
-                    tx += icon + b.s(4);
-                }
-                if (l.text != null) b.text(l.text, tx, y + textDy, font, color(b, l.role));
-                if (l.right != null) b.text(l.right, left + innerW - l.rightW, y + textDy, font, color(b, l.rightRole));
-                y += row;
-            }
+        int dy = Math.max(0, (row - font) / 2 - 1);
+        b.text("Ativo", b.x + b.pad, y + dy, font, b.accent);
+        y += row;
+        for (int i = 0; i < active.size(); i++) {
+            b.text(active.get(i), b.x + b.pad, y + dy, font, b.good);
+            y += row;
         }
     }
 
-    private static void drawIcon(Line l, int x, int y, int size) {
-        try {
-            GameTexture t = l.icon;
-            if (t == null && l.buff != null && l.buff.buff != null) t = l.buff.buff.getDrawIcon(l.buff);
-            if (t != null) t.initDraw().size(size, size).draw(x, y);
-        } catch (Throwable t) { Hooks.report(6, "panel/icone", t); }
-    }
-
-    private static Color color(Panels.Box b, int role) {
-        switch (role) {
-            case DIM: return b.dim;
-            case GOOD: return b.good;
-            case WARN: return b.warn;
-            case BAD: return b.bad;
-            case ACCENT: return b.accent;
-            default: return b.text;
-        }
-    }
-
-    /** Faint version of the palette's dim colour, cached so the draw path does not allocate. */
-    private static Color separator(Color dim) {
-        if (sepFrom != dim || sepColor == null) {
-            sepFrom = dim;
-            sepColor = new Color(dim.getRed(), dim.getGreen(), dim.getBlue(), 90);
-        }
-        return sepColor;
-    }
+    // ------------------------------------------------------------------ content
 
     private static void rebuild(Ctx c) {
-        lines.clear();
-        String clock = null;
-        boolean night = false;
-        if (Config.infoWorld) {
-            try {
-                WorldEntity we = c.client.worldEntity;
-                if (we != null) {
-                    night = we.isNight();
-                    clock = "Dia " + we.getDay() + "  " + we.getDayTimeReadable() + (night ? "  noite" : "");
-                }
-                worldLines(c);
-            } catch (Throwable t) { Hooks.report(6, "panel/mundo", t); }
-        }
-        if (Config.infoHunger) try { hungerLine(c); } catch (Throwable t) { Hooks.report(6, "panel/fome", t); }
-        if (Config.infoDps) try { dpsLine(c); } catch (Throwable t) { Hooks.report(6, "panel/dps", t); }
-        if (Config.infoDamageTaken) try { takenLine(c); } catch (Throwable t) { Hooks.report(6, "panel/recebido", t); }
-        if (Config.infoTarget) try { section(); targetLines(c); } catch (Throwable t) { Hooks.report(6, "panel/alvo", t); }
-        if (Config.infoBuffs && Config.infoMaxBuffs > 0) try { buffLines(c); } catch (Throwable t) { Hooks.report(6, "panel/buffs", t); }
-        if (Config.infoKeys) try { section(); statusLines(); } catch (Throwable t) { Hooks.report(6, "panel/status", t); }
-
-        while (!lines.isEmpty() && lines.get(lines.size() - 1).kind == K_SEP) lines.remove(lines.size() - 1);
-        if (lines.isEmpty()) return; // every section is off: no panel at all
-
-        Line title = new Line();
-        title.text = "Solo Assist";
-        title.role = ACCENT;
-        title.right = clock;
-        title.rightRole = night ? DIM : TEXT;
-        lines.add(0, title);
-
-        int id = Panels.INFO;
-        int font = Panels.s(id, FONT), row = Panels.s(id, ROW), gap = Panels.s(id, GAP);
-        int iconW = Panels.s(id, ICON) + Panels.s(id, 4);
-        int w = Panels.s(id, MIN_W), h = 0;
-        for (int i = 0; i < lines.size(); i++) {
-            Line l = lines.get(i);
-            int lw = 0;
-            if (l.kind == K_SEP) {
-                h += Panels.s(id, SEP_ROW);
-            } else if (l.kind == K_BAR) {
-                h += Panels.s(id, BAR_ROW);
-            } else if (l.kind == K_SEGS) {
-                l.segWidths = new int[l.segs.length];
-                for (int s = 0; s < l.segs.length; s++) {
-                    l.segWidths[s] = Draw.textWidth(l.segs[s], font);
-                    lw += l.segWidths[s] + (s == 0 ? 0 : gap);
-                }
-                h += row;
-            } else {
-                if (l.buff != null || l.icon != null) lw += iconW;
-                if (l.text != null) lw += Draw.textWidth(l.text, font);
-                if (l.right != null) {
-                    l.rightW = Draw.textWidth(l.right, font);
-                    lw += l.rightW + gap * 2;
-                }
-                h += row;
-            }
-            if (lw > w) w = lw;
-        }
-        contentW = w;
-        contentH = h;
+        health = food = coords = hotbar = null;
+        try { vitals(c); } catch (Throwable t) { Hooks.report(6, "info/vitais", t); }
+        try { coordsText(c); } catch (Throwable t) { Hooks.report(6, "info/coords", t); }
+        try { hotbarText(c); } catch (Throwable t) { Hooks.report(6, "info/barra", t); }
+        try { activeList(); } catch (Throwable t) { Hooks.report(6, "info/ativos", t); }
     }
 
-    /** Thin divider before the next section (dropped when nothing precedes or follows it). */
-    private static void section() {
-        if (lines.isEmpty() || lines.get(lines.size() - 1).kind == K_SEP) return;
-        Line l = new Line();
-        l.kind = K_SEP;
-        lines.add(l);
+    private static void vitals(Ctx c) {
+        int max = Math.max(1, c.me.getMaxHealth());
+        int pct = Math.round(100f * Math.max(0, c.me.getHealth()) / max);
+        health = "Vida " + pct + "%";
+        healthColor = pct <= 25 ? BAD : (pct <= 50 ? WARN : TEXT);
+        if (c.level.getWorldSettings() != null && c.level.getWorldSettings().playerHunger()) {
+            float hunger = Math.max(0f, Math.min(1f, c.me.hungerLevel));
+            int hp = Math.round(hunger * 100f);
+            food = "Fome " + hp + "%";
+            foodColor = hunger <= 0.1f ? BAD : (hunger <= 0.25f ? WARN : TEXT); // 0.1 is the game's own HUNGRY threshold
+        }
     }
 
-    private static void worldLines(Ctx c) {
+    private static void coordsText(Ctx c) {
         int tx = c.me.getTileX(), ty = c.me.getTileY();
         String biome = null;
         Biome b = c.level.getBiome(tx, ty);
         if (b != null) biome = b.getDisplayName();
-        add("X " + tx + "  Y " + ty, TEXT, biome == null || biome.isEmpty() ? null : biome, DIM);
+        coords = "X " + tx + "  Y " + ty + (biome == null || biome.isEmpty() ? "" : "  " + biome);
     }
 
-    private static void dpsLine(Ctx c) {
-        int dps = Dps.current(c.client);
-        add("DPS " + GameUtils.formatNumber((long) dps), dps > 0 ? WARN : DIM,
-                "pico " + GameUtils.formatNumber((long) Dps.peak()), DIM);
-    }
-
-    private static void takenLine(Ctx c) {
-        int taken = Dps.taken(c.client);
-        String last = Dps.lastAttacker;
-        long since = c.client.worldEntity != null ? c.client.worldEntity.getTime() - Dps.lastTakenTime : Long.MAX_VALUE;
-        String right = last != null && since >= 0 && since <= 8000L ? last + " -" + Dps.lastTakenDamage : null;
-        if (right == null) {
-            String top = Dps.topAttacker();
-            if (top != null) right = "mais dano: " + top;
+    private static void hotbarText(Ctx c) {
+        StringBuilder sb = new StringBuilder();
+        WorldEntity we = c.client.worldEntity;
+        long worldNow = we == null ? 0L : we.getTime();
+        boolean night = false;
+        if (Config.infoWorld && we != null) {
+            night = we.isNight();
+            sb.append("Dia ").append(we.getDay()).append(' ').append(we.getDayTimeReadable()).append(night ? " noite" : "");
         }
-        add("Recebido " + GameUtils.formatNumber((long) taken), taken > 0 ? WARN : DIM, right, DIM);
+        boolean fresh = worldNow - Dps.lastHitTime <= FIGHT_MEMORY_MS || worldNow - Dps.lastTakenTime <= FIGHT_MEMORY_MS;
+        hotbarColor = TEXT;
+        if (Config.infoDps) {
+            int dps = Dps.current(c.client);
+            if (dps > 0 || fresh) append(sb, "DPS " + GameUtils.formatNumber((long) dps));
+        }
+        if (Config.infoDamageTaken) {
+            int taken = Dps.taken(c.client);
+            String last = Dps.lastAttacker;
+            boolean recent = last != null && worldNow - Dps.lastTakenTime >= 0 && worldNow - Dps.lastTakenTime <= 8000L;
+            if (taken > 0 || recent) {
+                append(sb, "Recebido " + GameUtils.formatNumber((long) taken) + (recent ? " (" + last + " -" + Dps.lastTakenDamage + ")" : ""));
+                if (recent) hotbarColor = WARN;
+            }
+        }
+        if (Config.infoTarget) {
+            String t = targetText(c, worldNow);
+            if (t != null) append(sb, t);
+        }
+        hotbar = sb.length() == 0 ? null : sb.toString();
     }
 
-    private static void targetLines(Ctx c) {
+    private static void append(StringBuilder sb, String s) {
+        if (sb.length() > 0) sb.append("  |  ");
+        sb.append(s);
+    }
+
+    private static String targetText(Ctx c, long worldNow) {
         Mob target = hoveredMob(c);
         boolean hovered = target != null;
-        if (target == null && c.client.worldEntity != null) {
-            long since = c.client.worldEntity.getTime() - Dps.lastHitTime;
+        if (target == null) {
+            long since = worldNow - Dps.lastHitTime;
             int id = Dps.lastHitMobUniqueID;
             if (id != -1 && since >= 0 && since <= TARGET_MEMORY_MS) {
                 Mob m = GameUtils.getLevelMob(id, c.level);
                 if (m != null && !m.removed()) target = m;
             }
         }
-        if (target == null) { // same two rows as with a target, so the sections below do not jump
-            add("Alvo: -", DIM);
-            addBar(0f, DIM);
-            return;
-        }
+        if (target == null) return null;
         int hp = Math.max(0, target.getHealth()), max = Math.max(1, target.getMaxHealth());
-        float frac = Math.min(1f, hp / (float) max);
-        add(target.getDisplayName() + (target.isBoss() ? " [chefe]" : "") + (hovered ? "" : " *"),
-                target.isHostile ? BAD : TEXT,
-                GameUtils.formatNumber((long) hp) + " / " + GameUtils.formatNumber((long) max), TEXT);
-        addBar(frac, frac > 0.5f ? GOOD : (frac > 0.25f ? WARN : BAD));
+        return target.getDisplayName() + (target.isBoss() ? " [chefe]" : "") + (hovered ? "" : " *") + " "
+                + GameUtils.formatNumber((long) hp) + "/" + GameUtils.formatNumber((long) max);
     }
 
     private static Mob hoveredMob(Ctx c) {
@@ -290,9 +209,8 @@ public final class InfoPanel {
         float bestDist = Float.MAX_VALUE;
         for (Mob m : c.level.entityManager.mobs) {
             if (m == null || m == c.me || m.removed() || !m.isVisible()) continue;
-            // cheap reject before asking for the select box
             float dx = m.x - mx, dy = m.y - my;
-            if (dx > 200 || dx < -200 || dy > 200 || dy < -200) continue;
+            if (dx > 200 || dx < -200 || dy > 200 || dy < -200) continue; // cheap reject before the select box
             Rectangle r = m.getSelectBox();
             if (r == null || !r.contains(mx, my)) continue;
             float d = dx * dx + dy * dy;
@@ -301,106 +219,33 @@ public final class InfoPanel {
         return best;
     }
 
-    private static void buffLines(Ctx c) {
-        ArrayList<ActiveBuff> all = c.me.buffManager.getArrayBuffs();
-        if (all == null || all.isEmpty()) return;
-        ArrayList<ActiveBuff> shown = new ArrayList<ActiveBuff>(all.size());
-        for (int i = 0; i < all.size(); i++) {
-            ActiveBuff ab = all.get(i);
-            if (ab != null && ab.buff != null && !ab.isRemoved() && ab.isVisible()) shown.add(ab);
+    /** Only what is switched on, each with its hotkey. */
+    private static void activeList() {
+        active.clear();
+        if (Config.esp) active.add(feature("ESP", Keys.ESP, null));
+        if (Config.radar) active.add(feature("Radar", Keys.RADAR, null));
+        if (Config.aimAssist) {
+            String mode = Config.aimMode == Config.AIM_MODE_TOGGLE ? "apertar" : "segurar";
+            active.add(feature("Mira", Keys.AIM_TOGGLE, Keys.aimHeld() ? "mirando" : mode));
         }
-        if (shown.isEmpty()) return;
-        section();
-        Collections.sort(shown, BUFF_ORDER);
-        int max = Config.infoMaxBuffs;
-        int n = shown.size() > max ? Math.max(1, max - 1) : shown.size();
-        for (int i = 0; i < n; i++) {
-            ActiveBuff ab = shown.get(i);
-            boolean debuff = isDebuff(ab.buff);
-            String name = ab.buff.getDisplayName();
-            int stacks = ab.getStacks();
-            if (stacks > 1) name = name + " x" + stacks;
-            String d = ab.shouldDrawDuration() ? ab.getDurationText() : null;
-            Line l = add(name, debuff ? BAD : GOOD, d == null || d.isEmpty() ? null : d, DIM);
-            l.buff = ab;
+        if (Config.automation) {
+            active.add(feature("Automacao", Keys.AUTOMATION, null));
+            if (Config.autoPotion || Config.autoEat || Config.autoMana) active.add("  pocoes e comida");
+            if (Config.autoEvade) active.add("  esquiva");
+            if (Config.defEmergency) active.add("  emergencia");
+            if (Config.defResummon) active.add("  reinvocar");
+            if (Config.aimAutoAttack) active.add("  ataque automatico");
         }
-        if (n < shown.size()) add("+" + (shown.size() - n) + " efeitos", DIM);
+        if (Config.colony) active.add(feature("Colonia", Keys.COLONY, null));
+        if (Autonomous.isActive()) active.add(feature("Modo", Keys.AUTONOMOUS, Autonomous.modeName(Config.autoMode)));
+        int w = 0;
+        for (int i = 0; i < active.size(); i++) w = Math.max(w, Draw.textWidth(active.get(i), FONT));
+        activeW = Math.max(w, Draw.textWidth("Ativo", FONT));
     }
 
-    /**
-     * The game has no "is debuff" flag on Buff; use the BuffRegistry.Debuffs constants plus the class naming
-     * convention (SimpleDebuff, BleedDebuff, ...).
-     */
-    private static boolean isDebuff(Buff b) {
-        HashSet<Buff> set = knownDebuffs;
-        if (set == null) {
-            set = new HashSet<Buff>();
-            try {
-                Field[] fs = BuffRegistry.Debuffs.class.getFields();
-                for (int i = 0; i < fs.length; i++) {
-                    if (!Modifier.isStatic(fs[i].getModifiers()) || !Buff.class.isAssignableFrom(fs[i].getType())) continue;
-                    Object v = fs[i].get(null);
-                    if (v != null) set.add((Buff) v);
-                }
-            } catch (Throwable t) { Hooks.report(6, "panel/debuffs", t); }
-            knownDebuffs = set;
-        }
-        if (set.contains(b)) return true;
-        for (Class<?> k = b.getClass(); k != null && k != Buff.class; k = k.getSuperclass()) {
-            if (k.getSimpleName().contains("Debuff")) return true;
-        }
-        return false;
-    }
-
-    private static void hungerLine(Ctx c) {
-        if (c.level.getWorldSettings() == null || !c.level.getWorldSettings().playerHunger()) return;
-        float hunger = c.me.hungerLevel;
-        int pct = Math.round(Math.max(0f, Math.min(1f, hunger)) * 100f);
-        // 0.1 is the game's own HUNGRY threshold
-        int role = hunger <= 0.1f ? BAD : (hunger <= 0.25f ? WARN : TEXT);
-        Line l = add("Fome " + pct + "%", role, hunger <= 0f ? "FAMINTO" : (hunger <= 0.1f ? "com fome" : null), role);
-        l.icon = Settings.UI == null ? null : Settings.UI.food_fill;
-    }
-
-    private static void statusLines() {
-        Line a = new Line();
-        a.kind = K_SEGS;
-        a.segs = new String[] { feature("Menu", Keys.MENU), feature("ESP", Keys.ESP), feature("Radar", Keys.RADAR),
-                feature("Aim", Keys.AIM_TOGGLE) };
-        a.segRoles = new int[] { ACCENT, onOff(Config.esp), onOff(Config.radar), onOff(Config.aimAssist) };
-        lines.add(a);
-        Line b = new Line();
-        b.kind = K_SEGS;
-        b.segs = new String[] { feature("Auto", Keys.AUTOMATION), feature("Colonia", Keys.COLONY),
-                feature("Autonomo", Keys.AUTONOMOUS) };
-        b.segRoles = new int[] { onOff(Config.automation), onOff(Config.colony), onOff(Autonomous.isActive()) };
-        lines.add(b);
-    }
-
-    private static String feature(String name, int bind) {
+    private static String feature(String name, int bind, String note) {
         String k = Keys.BINDS[bind].keyName();
-        return k == null || k.isEmpty() || k.equals("-") ? name : name + " [" + k + "]";
-    }
-
-    private static int onOff(boolean on) { return on ? GOOD : DIM; }
-
-    private static Line add(String text, int role) { return add(text, role, null, TEXT); }
-
-    private static Line add(String text, int role, String right, int rightRole) {
-        Line l = new Line();
-        l.text = text;
-        l.role = role;
-        l.right = right;
-        l.rightRole = rightRole;
-        lines.add(l);
-        return l;
-    }
-
-    private static void addBar(float frac, int role) {
-        Line l = new Line();
-        l.kind = K_BAR;
-        l.bar = frac;
-        l.role = role;
-        lines.add(l);
+        String s = k == null || k.isEmpty() || k.equals("-") ? name : name + " [" + k + "]";
+        return note == null ? s : s + " - " + note;
     }
 }

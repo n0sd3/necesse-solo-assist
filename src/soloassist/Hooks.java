@@ -74,6 +74,7 @@ public final class Hooks {
         // called even with the master switch off or while paused / dead, so running automations can stop
         try { Automation.tick(c); } catch (Throwable t) { report(3, "automation", t); Automation.stopAll(c, "erro interno"); }
         try { Colony.tick(c); } catch (Throwable t) { report(4, "colony", t); }
+        try { Dps.tickFight(c); } catch (Throwable t) { report(7, "luta", t); }
     }
 
     /** After the scene is drawn; scene coordinates (use ctx.camera.getDrawX/Y). */
@@ -104,6 +105,7 @@ public final class Hooks {
         } catch (Throwable t) { report(6, "hud", t); return; }
         try { if (Config.radar && !Config.radarOnMinimap) Radar.drawHud(c); } catch (Throwable t) { report(2, "radar", t); }
         try { if (Config.panel) InfoPanel.drawHud(c); } catch (Throwable t) { report(6, "panel", t); }
+        try { if (Config.bossPanel) CombatPanel.drawHud(c); } catch (Throwable t) { report(6, "painel de luta", t); }
         try { if (Config.colony) Colony.drawHud(c); } catch (Throwable t) { report(4, "colony", t); }
         try { Autonomous.drawHud(c); } catch (Throwable t) { report(19, "indicador", t); }
     }

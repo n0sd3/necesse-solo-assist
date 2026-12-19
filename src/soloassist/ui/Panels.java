@@ -40,7 +40,7 @@ import soloassist.Keys;
  * Client thread only.
  */
 public final class Panels {
-    public static final int INFO = 0, RADAR = 1, COLONY = 2, STATUS = 3, COUNT = 4;
+    public static final int INFO = 0, RADAR = 1, COLONY = 2, STATUS = 3, BOSS = 4, COUNT = 5;
     private static final int SLOT = 10;
     private static final long VISIBLE_NANOS = 300000000L; // a panel not drawn for this long loses its proxy
     private static final long SAVE_DELAY_NANOS = 800000000L;
@@ -99,6 +99,7 @@ public final class Panels {
             case RADAR: return Config.radarScale / 100f;
             case COLONY: return Config.colonyScale / 100f;
             case STATUS: return Config.statusScale / 100f;
+            case BOSS: return Config.bossScale / 100f;
             default: return 1f;
         }
     }
@@ -166,6 +167,7 @@ public final class Panels {
             case RADAR: Config.radarScale = percent; break;
             case COLONY: Config.colonyScale = percent; break;
             case STATUS: Config.statusScale = percent; break;
+            case BOSS: Config.bossScale = percent; break;
             default: return;
         }
         Config.clampAll();
@@ -249,6 +251,7 @@ public final class Panels {
             case RADAR: return Config.radarX;
             case COLONY: return Config.colonyX;
             case STATUS: return Config.statusX;
+            case BOSS: return Config.bossX;
             default: return -1;
         }
     }
@@ -259,6 +262,7 @@ public final class Panels {
             case RADAR: return Config.radarY;
             case COLONY: return Config.colonyY;
             case STATUS: return Config.statusY;
+            case BOSS: return Config.bossY;
             default: return -1;
         }
     }
@@ -269,6 +273,7 @@ public final class Panels {
             case RADAR: Config.radarX = x; Config.radarY = y; break;
             case COLONY: Config.colonyX = x; Config.colonyY = y; break;
             case STATUS: Config.statusX = x; Config.statusY = y; break;
+            case BOSS: Config.bossX = x; Config.bossY = y; break;
             default: return;
         }
         markDirty();
