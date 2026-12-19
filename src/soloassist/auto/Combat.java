@@ -83,7 +83,8 @@ public final class Combat {
                 Hooks.chat(c, "Sem municao ou mana para " + held.item.getDisplayName(held) + ": ataque automatico parado."
                         + (Config.autoBestWeapon ? "" : " Ligue a troca automatica de arma no menu."));
             }
-            if (!Config.autoBestWeapon || !autoWeapon(c, AimAssist.pick(me, c.camera.getMouseLevelPosX(), c.camera.getMouseLevelPosY()), true)) return;
+            InputFake.mouse1(InputFake.COMBAT, false);
+            if (!Config.autoBestWeapon || !autoWeapon(c, AimAssist.pick(me, c.camera.getMouseLevelPosX(), c.camera.getMouseLevelPosY()), true, InputFake.COMBAT)) return;
         }
         holdActive = true;
         if (id != lastTargetID) {
@@ -114,16 +115,24 @@ public final class Combat {
         fire(c, false);
     }
 
+    /**
+     * The first swing is a click; after it the game repeats the attack by itself, every frame and at the weapon's own
+     * speed, for as long as the attack button is down (PlayerMob.constantAttack). So from then on this only holds the
+     * faked button while the target is in reach and visible, and lets go when it is not.
+     */
     private static void fire(Ctx c, boolean mayWait) {
         PlayerMob me = c.me;
-        if (System.currentTimeMillis() < attackFromMs || !buttonRested(InputFake.COMBAT) || !Act.readyToAttack(me)) return;
+        if (System.currentTimeMillis() < attackFromMs) return;
         Mob tgt = AimAssist.pick(me, c.camera.getMouseLevelPosX(), c.camera.getMouseLevelPosY());
-        if (mayWait && tgt != null && autoWeapon(c, tgt, Config.autoBestWeapon)) {
+        if (mayWait && tgt != null && autoWeapon(c, tgt, Config.autoBestWeapon, InputFake.COMBAT)) {
             attackFromMs = System.currentTimeMillis() + 50; // let the swap reach the server before the first swing
             return;
         }
         // no swing before the target is in reach and visible (the swap above is free, so it happens regardless)
-        if (!inReach(me, tgt)) return;
+        if (!inReach(me, tgt)) { InputFake.mouse1(InputFake.COMBAT, false); return; }
+        if (!buttonRested(InputFake.COMBAT)) return;
+        if (me.constantAttack) { InputFake.mouse1(InputFake.COMBAT, true); return; }
+        if (!Act.readyToAttack(me)) return;
         // the runClientAttack patch snaps this onto the target and adds the lead
         if (Act.attackAt(me, AimAssist.targetX, AimAssist.targetY)) afterAttackStarted(me, InputFake.COMBAT);
     }
@@ -225,6 +234,11 @@ public final class Combat {
             if (!h.isFromInteract()) holdButton(me, owner, h);
             return true;
         }
+        if (me.constantAttack && buttonRested(owner)) {
+            // the game repeats the attack by itself every frame while the button is down, at the weapon's own speed
+            InputFake.mouse1(owner, true);
+            return true;
+        }
         InputFake.mouse1(owner, false);
         if (buttonRested(owner) && Act.readyToAttack(me) && Act.attackAt(me, ax, ay)) afterAttackStarted(me, owner);
         return true;
@@ -314,10 +328,26 @@ public final class Combat {
      * mana, none on the hotbar) the nearest class is used, the longer one first. Only with auto weapon on, a free
      * hotbar and nothing mid-swing. @return true when the selected slot changed.
      */
-    public static boolean autoWeapon(Ctx c, Mob target, boolean enabled) {
-        if (!enabled || target == null) return false;
+    public static boolean autoWeapon(Ctx c, Mob target, boolean enabled, int owner) {
+        int slot = pickSlot(c, target, enabled);
+        if (slot == -1) return false;
         PlayerMob me = c.me;
-        if (me.hotbarLocked || !Act.readyToAttack(me) || ticks - lastSwapTick < SWAP_COOLDOWN_TICKS) return false;
+        if (!Act.readyToAttack(me)) {
+            // a held button keeps the next swing starting the moment the weapon is ready: let go so the swap can happen
+            InputFake.mouse1(owner, false);
+            return false;
+        }
+        if (!Act.selectHotbar(me, slot)) return false;
+        me.constantAttack = false; // the new weapon decides on its own after its first swing
+        lastSwapTick = ticks;
+        return true;
+    }
+
+    /** The hotbar slot autoWeapon would switch to, or -1 (not enabled, locked hotbar, recently swapped, already right). */
+    private static int pickSlot(Ctx c, Mob target, boolean enabled) {
+        if (!enabled || target == null) return -1;
+        PlayerMob me = c.me;
+        if (me.hotbarLocked || ticks - lastSwapTick < SWAP_COOLDOWN_TICKS) return -1;
         Rectangle hb = target.getHitBox();
         float dx = hb.x + hb.width / 2f - me.x, dy = hb.y + hb.height / 2f - me.y;
         double edge = Math.sqrt(dx * dx + dy * dy) - Math.max(hb.width, hb.height) / 2.0;
@@ -329,10 +359,7 @@ public final class Combat {
             if (up <= TIER_LONG) slot = bestSlotOfTier(c, up);
             if (slot == -1 && off > 0 && down >= TIER_SHORT) slot = bestSlotOfTier(c, down);
         }
-        if (slot == -1 || slot == me.getSelectedSlot()) return false;
-        if (!Act.selectHotbar(me, slot)) return false;
-        lastSwapTick = ticks;
-        return true;
+        return slot == me.getSelectedSlot() ? -1 : slot;
     }
 
     /** Longest reach among the weapons auto-attack may use: the held one, or any usable hotbar weapon with auto weapon on. */
@@ -369,7 +396,8 @@ public final class Combat {
     private static void afterAttackStarted(PlayerMob me, int owner) {
         if (owner < 0 || owner >= chargeTicks.length) return;
         chargeTicks[owner] = 0;
-        if (me.getAttackHandler() != null) InputFake.mouse1(owner, true);
+        // handler weapons live while the button is down; the rest repeat by themselves while it is held (constantAttack)
+        if (me.getAttackHandler() != null || me.constantAttack) InputFake.mouse1(owner, true);
     }
 
     /** Keeps the faked button down on a live handler, and lets go when a charge weapon is fully drawn. */

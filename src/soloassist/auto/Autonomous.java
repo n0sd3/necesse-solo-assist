@@ -319,7 +319,7 @@ public final class Autonomous {
         }
         if (guardTarget != null) {
             if (System.currentTimeMillis() < guardEngageMs) return null;
-            if (Combat.autoWeapon(c, guardTarget, Config.guardAutoWeapon)) { guardEngageMs = System.currentTimeMillis() + 50; return null; } // let the swap settle
+            if (Combat.autoWeapon(c, guardTarget, Config.guardAutoWeapon, A)) { guardEngageMs = System.currentTimeMillis() + 50; return null; } // let the swap settle
             frameOk = true;
             if (Combat.attack(c, A, guardTarget)) return null;
             frameOk = false;
@@ -382,7 +382,7 @@ public final class Autonomous {
         }
         if (System.currentTimeMillis() < guardEngageMs) return null;
         Mob t = guardTarget;
-        if (Combat.autoWeapon(c, t, Config.guardAutoWeapon)) { guardEngageMs = System.currentTimeMillis() + 50; return null; } // short / long range weapon for this distance
+        if (Combat.autoWeapon(c, t, Config.guardAutoWeapon, A)) { guardEngageMs = System.currentTimeMillis() + 50; return null; } // short / long range weapon for this distance
         boolean ranged = Act.heldItem(me) != null && Act.heldItem(me).item instanceof necesse.inventory.item.toolItem.projectileToolItem.ProjectileToolItem;
         java.awt.Rectangle hb = t.getHitBox();
         float tx = hb.x + hb.width / 2f, ty = hb.y + hb.height / 2f;
