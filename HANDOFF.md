@@ -67,6 +67,12 @@ Not done from plan stage 3: 3.4 checklist (no boss-summon item class found in th
 Buffs list removed (the game already shows them); old `infoBuffs/infoHunger/infoMaxBuffs` keys are gone from Config.
 Untested in game: exact placement of the extras next to the bars / minimap / hotbar.
 
+**Combat fixes (2026-12-19):** `Combat.clearShot` replaces the game's thin-line LOS for projectile weapons (adds a
+20 px wide `LineHitbox` with `projectileCollision`, stops at the target's edge); used by auto-attack, Vigia and the aim
+assist candidate filter. `Combat.autoWeapon` picks melee (<=90 px edge, back to ranged past 150 px) or ranged per target
+with `autoBestWeapon`; Vigia ativo walks around obstacles via `TilePathfinding` (`Autonomous.walkTo`, replanned ~1 s).
+Untested in game.
+
 ## Current progress
 
 - **v1** (ESP, radar, info panel + DPS meter, hold-to-aim assist, auto potion/eat/reel, colony alerts) was injected

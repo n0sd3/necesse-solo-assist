@@ -227,6 +227,7 @@ public final class Autonomous {
         guardChaseTicks = 0;
         badMobs.clear();
         guardScanTick = guardEngageTick = 0;
+        gPath = null;
         blockerTicks = 0;
         hitTile = null;
         hitTicks = idleTicks = 0;
@@ -272,6 +273,7 @@ public final class Autonomous {
         if (Config.guardMove) return stepGuardMobile(c);
         if (guardTarget != null) {
             if (ticksActive < guardEngageTick) return null;
+            if (Combat.autoWeapon(c, guardTarget)) { guardEngageTick = ticksActive + 3; return null; } // let the swap settle
             if (Combat.attack(c, A, guardTarget)) return null;
             guardTarget = null;
             dropAttackInput();
@@ -279,17 +281,13 @@ public final class Autonomous {
         }
         if (ticksActive < guardScanTick) return null;
         guardScanTick = ticksActive + 4;
-        int reach = Combat.weaponReach(c);
-        // never walks, so looking further than the weapon reaches is pointless; the margin covers big hit boxes
+        int reach = Combat.maxWeaponReach(c);
+        // never walks, so looking further than the weapons reach is pointless; the margin covers big hit boxes
         int range = Config.guardRange > 0 ? Math.min(Config.guardRange, reach + 48) : reach + 48;
         Mob m = Act.nearestHostile(me, range, true);
         if (m == null) {
             setStatus("vigiando");
             return null;
-        }
-        if (Config.autoBestWeapon && Act.readyToAttack(me)) {
-            int best = Combat.bestWeaponSlot(c);
-            if (best != -1) Act.selectHotbar(me, best);
         }
         guardTarget = m;
         guardEngageTick = ticksActive + 3 + (ticksActive & 3); // 150..300 ms "reaction time"
@@ -318,13 +316,12 @@ public final class Autonomous {
                     || !inLeash((int) Math.floor(m.x / 32f), (int) Math.floor(m.y / 32f)))) m = null;
             if (m == null) {
                 float hx = startX - me.x, hy = startY - me.y;
-                if (hx * hx + hy * hy > 48f * 48f) { InputFake.moveTowards(A, me, startX, startY, 6f); setStatus("voltando ao ponto"); }
+                if (hx * hx + hy * hy > 48f * 48f) {
+                    if (walkTo(c, startX, startY, SAME_TILE)) setStatus("voltando ao ponto");
+                    else { InputFake.move(A, 0, 0); setStatus("sem caminho de volta"); }
+                }
                 else { InputFake.move(A, 0, 0); setStatus("vigiando"); }
                 return null;
-            }
-            if (Config.autoBestWeapon && Act.readyToAttack(me)) {
-                int best = Combat.bestWeaponSlot(c);
-                if (best != -1) Act.selectHotbar(me, best);
             }
             guardTarget = m;
             guardChaseTicks = 0;
@@ -333,6 +330,7 @@ public final class Autonomous {
         }
         if (ticksActive < guardEngageTick) return null;
         Mob t = guardTarget;
+        if (Combat.autoWeapon(c, t)) { guardEngageTick = ticksActive + 3; return null; } // short / long range weapon for this distance
         boolean ranged = Act.heldItem(me) != null && Act.heldItem(me).item instanceof necesse.inventory.item.toolItem.projectileToolItem.ProjectileToolItem;
         java.awt.Rectangle hb = t.getHitBox();
         float tx = hb.x + hb.width / 2f, ty = hb.y + hb.height / 2f;
@@ -340,7 +338,7 @@ public final class Autonomous {
         double dist = Math.sqrt(dx * dx + dy * dy);
         boolean can = Combat.attack(c, A, t);
         int reach = Combat.weaponReach(c);
-        if (ranged && Config.guardRetreat && dist < Config.guardRetreatTiles * 32) {
+        if (ranged && Config.guardRetreat && !Combat.hasMeleeOption(c) && dist < Config.guardRetreatTiles * 32) {
             // too close for a ranged weapon: step away, never into a wall or out of the leash radius
             int rx = dx > 8 ? -1 : (dx < -8 ? 1 : 0), ry = dy > 8 ? -1 : (dy < -8 ? 1 : 0);
             if (!retreatOk(me, rx, ry)) {
@@ -351,7 +349,12 @@ public final class Autonomous {
             }
             InputFake.move(A, rx, ry);
         } else if (!can || (!ranged && dist > Math.max(reach * 0.6, 40))) {
-            InputFake.moveTowards(A, me, tx, ty, 6f);
+            if (!walkTo(c, tx, ty, NEAR_TILE)) { // no route to it: give up on this one for a while
+                badMobs.add(t.getUniqueID());
+                guardTarget = null;
+                dropAttackInput();
+                InputFake.move(A, 0, 0);
+            }
         } else {
             InputFake.move(A, 0, 0);
         }
@@ -362,6 +365,59 @@ public final class Autonomous {
         if (dx == 0 && dy == 0) return false;
         if (Evade.blocked(me.getLevel(), me, dx, dy)) return false;
         return inLeash((int) Math.floor((me.x + dx * 32f) / 32f), (int) Math.floor((me.y + dy * 32f) / 32f));
+    }
+
+    // ------------------------------------------------------------------ walking around obstacles (Vigia ativo)
+
+    private static ArrayList<FinalPathPoint> gPath;
+    private static int gPathIdx, gPathTick, gGoalX = Integer.MIN_VALUE, gGoalY;
+    private static final BiPredicate<Point, Point> NEAR_TILE = new NearTile();
+
+    private static final class NearTile implements BiPredicate<Point, Point> {
+        @Override
+        public boolean test(Point a, Point b) {
+            return a != null && b != null && Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
+        }
+    }
+
+    /** Nothing solid on the straight line, with roughly the width of the player. */
+    private static boolean walkClear(Level level, float x1, float y1, float x2, float y2) {
+        return !level.collides(new necesse.engine.util.LineHitbox(new java.awt.geom.Line2D.Float(x1, y1, x2, y2), 22f),
+                new necesse.level.maps.CollisionFilter().mobCollision());
+    }
+
+    /**
+     * Walks towards a level position: straight when the way is clear, otherwise along a route found with the game's
+     * tile pathfinder (re-planned about once a second, since the target moves). @return false when there is no route.
+     */
+    private static boolean walkTo(Ctx c, float x, float y, BiPredicate<Point, Point> at) {
+        PlayerMob me = c.me;
+        if (walkClear(c.level, me.x, me.y, x, y)) {
+            gPath = null;
+            InputFake.moveTowards(A, me, x, y, 6f);
+            return true;
+        }
+        int gx = (int) Math.floor(x / 32f), gy = (int) Math.floor(y / 32f);
+        if (gPath == null || gx != gGoalX || gy != gGoalY || ticksActive - gPathTick >= 20) {
+            gPath = null;
+            gPathIdx = 0;
+            gGoalX = gx;
+            gGoalY = gy;
+            gPathTick = ticksActive;
+            PathResult<Point, TilePathfinding> res = TilePathfinding.findPath(c.client.tickManager(), me, gx, gy,
+                    new PathOptions(), at, PATH_ITERATIONS);
+            if (res != null && res.foundTarget && res.path != null) gPath = TilePathfinding.reducePathPoints(res.finder, res.path);
+            if (gPath == null) return false;
+        }
+        while (gPathIdx < gPath.size()) {
+            FinalPathPoint wp = gPath.get(gPathIdx);
+            float wx = wp.x * 32 + 16, wy = wp.y * 32 + 16;
+            if (Math.abs(wx - me.x) <= 10f && Math.abs(wy - me.y) <= 10f) { gPathIdx++; continue; }
+            InputFake.moveTowards(A, me, wx, wy, 6f);
+            return true;
+        }
+        InputFake.moveTowards(A, me, x, y, 6f); // route walked: close the last stretch directly
+        return true;
     }
 
     private static String stepFish(Ctx c) {

@@ -401,8 +401,9 @@ public final class Menu {
             header("Ataque");
             check("aimAutoAttack", "Atacar sozinho enquanto a tecla de mirar esta segurada",
                     "Precisa do aim assist e da chave geral da automacao ligados.");
-            check("autoBestWeapon", "Trocar para a melhor arma da barra antes de atacar",
-                    "Vale para o ataque automatico e para o modo Vigia. A tecla 'Trocar para a melhor arma' funciona sempre.");
+            check("autoBestWeapon", "Escolher sozinho a arma de perto ou de longe",
+                    "No ataque automatico e no modo Vigia: arma corpo a corpo quando o inimigo esta perto, arma a distancia quando "
+                            + "esta longe (cai para a outra se faltar municao ou mana). A tecla 'Trocar para a melhor arma' funciona sempre.");
             endPage();
         }
 

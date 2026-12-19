@@ -108,7 +108,7 @@ public final class Act {
             long sq = dx * dx + dy * dy;
             if (sq > bestSq) continue;
             if (!m.canBeTargeted(me, me.getNetworkClient())) continue;
-            if (needLos && !ChaserAINode.hasLineOfSightToTarget(me, m)) continue;
+            if (needLos && !Combat.clearShot(me, m)) continue;
             best = m;
             bestSq = sq;
         }

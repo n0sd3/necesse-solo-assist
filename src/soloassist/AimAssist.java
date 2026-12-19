@@ -254,7 +254,7 @@ public final class AimAssist {
             if (m == null || !m.isHostile || m == player || m.removed() || !m.isVisible() || m.getHealth() <= 0) continue;
             if (distSq(player, m) > maxSq) continue;
             if (!m.canBeTargeted(player, player.getNetworkClient())) continue;
-            if (!ChaserAINode.hasLineOfSightToTarget(player, m)) continue;
+            if (!soloassist.auto.Combat.clearShot(player, m)) continue;
             out.add(m);
         }
         Collections.sort(out, new Comparator<Mob>() {
@@ -365,7 +365,7 @@ public final class AimAssist {
             long sq = dx * dx + dy * dy;
             if (sq > radiusSq) continue;
             if (!m.canBeTargeted(player, player.getNetworkClient())) continue;
-            if (!ChaserAINode.hasLineOfSightToTarget(player, m)) continue;
+            if (!soloassist.auto.Combat.clearShot(player, m)) continue;
             // a = primary rank (lower wins), b = cursor distance as tie break
             double a, b = sq;
             switch (prio) {
