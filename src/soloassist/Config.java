@@ -75,6 +75,8 @@ public final class Config {
     // ------------------------------------------------------------------ aim assist / combat
     public static final int AIM_MODE_HOLD = 0, AIM_MODE_TOGGLE = 1;
     public static volatile int aimMode = AIM_MODE_HOLD;   // hold the aim key, or press it to switch aiming on / off
+    public static volatile int weaponShortPx = 90;       // auto weapon: short range weapons up to this distance to the target's edge
+    public static volatile int weaponMediumPx = 280;     // ...medium range up to this one, long range beyond
     public static volatile int aimRadius = 110;           // level pixels around the cursor
     public static volatile boolean aimLead = true;
     public static volatile boolean aimRing = true;        // faint circle around the cursor while the key is held
@@ -256,6 +258,8 @@ public final class Config {
         radarSize = clamp(radarSize, 100, 400);
         aimRadius = clamp(aimRadius, 20, 400);
         aimMode = clamp(aimMode, AIM_MODE_HOLD, AIM_MODE_TOGGLE);
+        weaponShortPx = clamp(weaponShortPx, 30, 300);
+        weaponMediumPx = clamp(weaponMediumPx, weaponShortPx + 40, 700);
         aimPriority = clamp(aimPriority, 0, 4);
         aimStrength = clamp(aimStrength, 0, 100);
         potionHealth = clamp(potionHealth, 0.05f, 0.9f);

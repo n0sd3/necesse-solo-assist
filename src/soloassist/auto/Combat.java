@@ -232,25 +232,30 @@ public final class Combat {
                 new CollisionFilter().projectileCollision());
     }
 
-    // ------------------------------------------------------------------ short / long range weapon choice
+    // ------------------------------------------------------------------ short / medium / long range weapon choice
 
-    private static final int MELEE_IN = 90, MELEE_OUT = 150; // edge distance (px): swap to melee inside, back to ranged outside
+    public static final int TIER_SHORT = 0, TIER_MEDIUM = 1, TIER_LONG = 2;
+    /** A weapon is short range up to this reach (swords, spears, glaives), medium up to the next, long beyond. */
+    private static final int SHORT_REACH = 170, MEDIUM_REACH = 420;
+    private static final int HYSTERESIS = 40;           // px past a band border before the choice flips back
     private static final int SWAP_COOLDOWN_TICKS = 20;
     private static int lastSwapTick = -1000;
 
-    public static boolean isRanged(InventoryItem ii) {
-        return ii != null && ii.item instanceof ProjectileToolItem && isWeapon(ii);
+    /** Range class of a weapon by its real reach (data driven, so mods and odd weapons land where they belong). */
+    public static int tierOf(InventoryItem ii) {
+        int r = reach(ii);
+        return r <= SHORT_REACH ? TIER_SHORT : (r <= MEDIUM_REACH ? TIER_MEDIUM : TIER_LONG);
     }
 
-    /** Best usable weapon slot of one kind (ranged or melee), or -1. Ammo, mana and cooldown rules apply (weaponDps). */
-    public static int bestSlotOfKind(Ctx c, boolean ranged) {
+    /** Best usable weapon slot of one range class, or -1. Ammo, mana and cooldown rules apply (weaponDps). */
+    public static int bestSlotOfTier(Ctx c, int tier) {
         PlayerMob me = c.me;
         PlayerInventory main = me.getInv().main;
         int best = -1;
         double bestDps = 0;
         for (int i = 0; i <= 9; i++) {
             InventoryItem ii = main.getItem(i);
-            if (!isWeapon(ii) || isRanged(ii) != ranged) continue;
+            if (!isWeapon(ii) || tierOf(ii) != tier) continue;
             double d = weaponDps(me, ii);
             if (i == me.getSelectedSlot()) d *= 1.05;
             if (d > bestDps) { bestDps = d; best = i; }
@@ -258,11 +263,25 @@ public final class Combat {
         return best;
     }
 
+    /** Upper edge distance of a range class under the menu settings (long has none). */
+    private static int upper(int tier) {
+        return tier == TIER_SHORT ? Config.weaponShortPx : (tier == TIER_MEDIUM ? Config.weaponMediumPx : Integer.MAX_VALUE);
+    }
+
+    /** The range class that suits an edge distance, sticking with the held one near a border (hysteresis). */
+    static int desiredTier(double edge, int held) {
+        int t = edge <= Config.weaponShortPx ? TIER_SHORT : (edge <= Config.weaponMediumPx ? TIER_MEDIUM : TIER_LONG);
+        if (held < 0 || held == t) return t;
+        if (held < t && edge <= upper(held) + HYSTERESIS) return held;                 // target moved out, keep the shorter weapon a bit longer
+        if (held > t && edge >= upper(held - 1) - HYSTERESIS) return held;            // target came in, keep the longer weapon a bit longer
+        return t;
+    }
+
     /**
-     * Swaps the hotbar to the right kind of weapon for this target: melee when it is close, a ranged weapon when it
-     * is further away, with hysteresis so the choice does not flip at the border. Falls back to whatever kind is
-     * usable (no ammo, no mana, no sword). Only when auto best weapon is on, the hotbar is free and nothing is mid-swing.
-     * @return true when the selected slot changed.
+     * Swaps the hotbar to the weapon class that suits this target: short range up close, medium range in between,
+     * long range far away, with hysteresis at the borders. When the wanted class has no usable weapon (no ammo, no
+     * mana, none on the hotbar) the nearest class is used, the longer one first. Only with auto weapon on, a free
+     * hotbar and nothing mid-swing. @return true when the selected slot changed.
      */
     public static boolean autoWeapon(Ctx c, Mob target) {
         if (!Config.autoBestWeapon || target == null) return false;
@@ -271,10 +290,14 @@ public final class Combat {
         Rectangle hb = target.getHitBox();
         float dx = hb.x + hb.width / 2f - me.x, dy = hb.y + hb.height / 2f - me.y;
         double edge = Math.sqrt(dx * dx + dy * dy) - Math.max(hb.width, hb.height) / 2.0;
-        boolean heldRanged = isRanged(Act.heldItem(me));
-        boolean wantMelee = edge <= (heldRanged ? MELEE_IN : MELEE_OUT);
-        int melee = bestSlotOfKind(c, false), ranged = bestSlotOfKind(c, true);
-        int slot = wantMelee ? (melee != -1 ? melee : ranged) : (ranged != -1 ? ranged : melee);
+        InventoryItem held = Act.heldItem(me);
+        int want = desiredTier(edge, isWeapon(held) ? tierOf(held) : -1);
+        int slot = -1;
+        for (int off = 0; off <= 2 && slot == -1; off++) {
+            int up = want + off, down = want - off;
+            if (up <= TIER_LONG) slot = bestSlotOfTier(c, up);
+            if (slot == -1 && off > 0 && down >= TIER_SHORT) slot = bestSlotOfTier(c, down);
+        }
         if (slot == -1 || slot == me.getSelectedSlot()) return false;
         if (!Act.selectHotbar(me, slot)) return false;
         lastSwapTick = ticks;
@@ -296,7 +319,7 @@ public final class Combat {
 
     /** True when a melee weapon is usable from the hotbar (auto weapon on): ranged guards then fight up close instead of retreating. */
     public static boolean hasMeleeOption(Ctx c) {
-        return Config.autoBestWeapon && !c.me.hotbarLocked && bestSlotOfKind(c, false) != -1;
+        return Config.autoBestWeapon && !c.me.hotbarLocked && bestSlotOfTier(c, TIER_SHORT) != -1;
     }
 
     // ------------------------------------------------------------------ internals

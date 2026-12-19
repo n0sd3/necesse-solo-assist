@@ -401,9 +401,12 @@ public final class Menu {
             header("Ataque");
             check("aimAutoAttack", "Atacar sozinho enquanto a tecla de mirar esta segurada",
                     "Precisa do aim assist e da chave geral da automacao ligados.");
-            check("autoBestWeapon", "Escolher sozinho a arma de perto ou de longe",
-                    "No ataque automatico e no modo Vigia: arma corpo a corpo quando o inimigo esta perto, arma a distancia quando "
-                            + "esta longe (cai para a outra se faltar municao ou mana). A tecla 'Trocar para a melhor arma' funciona sempre.");
+            check("autoBestWeapon", "Escolher sozinho a arma por alcance (curto, medio, longo)",
+                    "No ataque automatico e no modo Vigia: arma de curto alcance quando o inimigo esta perto, de medio alcance na "
+                            + "faixa do meio e de longo alcance quando esta longe. Se faltar municao, mana ou arma da faixa, usa a mais proxima. "
+                            + "A tecla 'Trocar para a melhor arma' funciona sempre.");
+            slider("weaponShortPx", "Alcance curto ate", 30, 300, " px");
+            slider("weaponMediumPx", "Alcance medio ate (acima disso, longo)", 70, 700, " px");
             endPage();
         }
 
