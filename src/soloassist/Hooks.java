@@ -9,6 +9,8 @@ import necesse.engine.util.GameUtils;
 import necesse.gfx.GameColor;
 import necesse.gfx.forms.MainGameFormManager;
 import soloassist.auto.Autonomous;
+import soloassist.auto.Combat;
+import soloassist.auto.InputFake;
 import soloassist.ui.Menu;
 import soloassist.ui.Panels;
 
@@ -88,6 +90,7 @@ public final class Hooks {
         try { if (Config.esp) Esp.drawWorld(c); } catch (Throwable t) { report(5, "esp", t); }
         // independent of the ESP toggle; AimAssist gates itself on Config.aimAssist + the hold key
         try { AimAssist.drawWorld(c); } catch (Throwable t) { report(8, "aim overlay", t); }
+        try { if (Config.automation && Config.aimAutoAttack) Combat.frame(c); } catch (Throwable t) { report(15, "combate", t); InputFake.release(InputFake.COMBAT); }
         try { Autonomous.drawWorld(c); } catch (Throwable t) { report(19, "marca da protecao", t); }
     }
 

@@ -43,14 +43,15 @@ public final class Combat {
     private static final float MAX_LEAD = 96f;           // same cap as AimAssist
     private static final int MAX_PROJECTILE_REACH = 640; // "sane" distance: roughly what is on screen
     private static final int MAX_CHARGE_TICKS = 80;      // never hold a charge longer than 4 s
-    private static final int RELEASE_TICKS = 3;          // button-up time that lets a charged shot go
+    private static final int RELEASE_TICKS = 2;          // button-up time that lets a charged shot go
 
     private static int ticks;
     // auto-attack (aim key held)
     private static boolean holdActive;      // conditions were met on the previous tick
     private static boolean swappedThisHold;
     private static int lastTargetID = -1;
-    private static int attackFromTick;      // reaction delay after a new target
+    private static long attackFromMs;      // reaction delay after a new target (wall clock)
+    private static boolean armed;           // the last tick wanted to attack: frame() may fire the moment the weapon is ready
     // charge handling, one slot per InputFake owner (index = owner)
     private static final int[] chargeTicks = new int[4];
     private static final int[] releaseUntil = new int[4];
@@ -71,8 +72,10 @@ public final class Combat {
             holdActive = false;
             if (!want) swappedThisHold = false;
             lastTargetID = -1;
+            armed = false;
             return;
         }
+        armed = false;
         if (!canUse(me, Act.heldItem(me)) && me.getAttackHandler() == null) {
             InventoryItem held = Act.heldItem(me);
             if (System.currentTimeMillis() - lastAmmoNotice > 8000L && held != null) {
@@ -85,7 +88,7 @@ public final class Combat {
         holdActive = true;
         if (id != lastTargetID) {
             lastTargetID = id;
-            attackFromTick = ticks + 2 + (ticks & 3); // 100..250 ms before reacting to a new target
+            attackFromMs = System.currentTimeMillis() + Config.aimReactionMs + (ticks & 3) * 8; // small human-ish jitter
         }
         AttackHandler h = me.getAttackHandler();
         if (h != null) {
@@ -93,10 +96,26 @@ public final class Combat {
             if (!h.isFromInteract()) holdButton(me, InputFake.COMBAT, h);
             return;
         }
-        if (ticks < attackFromTick || !buttonRested(InputFake.COMBAT) || !Act.readyToAttack(me)) return;
+        armed = true;
+        fire(c, true);
+    }
+
+    /**
+     * Every drawn frame (same thread as the game tick): swings the moment the weapon is ready instead of waiting for
+     * the next 20 Hz tick, which would add up to 50 ms to every attack.
+     */
+    public static void frame(Ctx c) {
+        if (!armed || !holdActive || c.me.getAttackHandler() != null) return;
+        if (Autonomous.isActive() || Act.inMenu(c) || !Act.canAct(c)) return;
+        fire(c, false);
+    }
+
+    private static void fire(Ctx c, boolean mayWait) {
+        PlayerMob me = c.me;
+        if (System.currentTimeMillis() < attackFromMs || !buttonRested(InputFake.COMBAT) || !Act.readyToAttack(me)) return;
         Mob tgt = AimAssist.pick(me, c.camera.getMouseLevelPosX(), c.camera.getMouseLevelPosY());
-        if (tgt != null && autoWeapon(c, tgt, Config.autoBestWeapon)) {
-            attackFromTick = ticks + 3; // let the swap reach the server before the first swing
+        if (mayWait && tgt != null && autoWeapon(c, tgt, Config.autoBestWeapon)) {
+            attackFromMs = System.currentTimeMillis() + 50; // let the swap reach the server before the first swing
             return;
         }
         // no swing before the target is in reach and visible (the swap above is free, so it happens regardless)
@@ -209,6 +228,7 @@ public final class Combat {
 
     public static void onLeftWorld() {
         holdActive = false;
+        armed = false;
         swappedThisHold = false;
         lastTargetID = -1;
         for (int i = 0; i < chargeTicks.length; i++) { chargeTicks[i] = 0; releaseUntil[i] = 0; }
@@ -245,7 +265,7 @@ public final class Combat {
     /** A weapon is short range up to this reach (swords, spears, glaives), medium up to the next, long beyond. */
     private static final int SHORT_REACH = 170, MEDIUM_REACH = 420;
     private static final int HYSTERESIS = 40;           // px past a band border before the choice flips back
-    private static final int SWAP_COOLDOWN_TICKS = 20;
+    private static final int SWAP_COOLDOWN_TICKS = 10;
     private static int lastSwapTick = -1000;
 
     /** Range class of a weapon by its real reach (data driven, so mods and odd weapons land where they belong). */
