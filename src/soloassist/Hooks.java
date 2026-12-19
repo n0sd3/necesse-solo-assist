@@ -91,6 +91,7 @@ public final class Hooks {
         // independent of the ESP toggle; AimAssist gates itself on Config.aimAssist + the hold key
         try { AimAssist.drawWorld(c); } catch (Throwable t) { report(8, "aim overlay", t); }
         try { if (Config.automation && Config.aimAutoAttack) Combat.frame(c); } catch (Throwable t) { report(15, "combate", t); InputFake.release(InputFake.COMBAT); }
+        try { Autonomous.frame(c); } catch (Throwable t) { report(16, "autonomo", t); Autonomous.stop(c, "erro interno"); }
         try { Autonomous.drawWorld(c); } catch (Throwable t) { report(19, "marca da protecao", t); }
     }
 

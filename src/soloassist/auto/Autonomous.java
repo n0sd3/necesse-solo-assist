@@ -130,6 +130,7 @@ public final class Autonomous {
         int mode = active;
         if (mode == 0) return;
         ticksActive++;
+        frameOk = false;
         PlayerMob me = c.me;
         String why = null;
         if (c.level != startLevel) why = "mudou de area";
@@ -211,7 +212,9 @@ public final class Autonomous {
 
     // guard
     private static Mob guardTarget;
-    private static int guardScanTick, guardEngageTick;
+    private static int guardScanTick;
+    private static long guardEngageMs;             // wall clock: the first swing at a new target waits for this
+    private static boolean frameOk;                // this tick ended in 'attack the guard target': frame() may swing
     // fish
     private static int blockerTicks;
     // gather + roam: the tile being hit
@@ -238,7 +241,9 @@ public final class Autonomous {
         prevClick = false;
         clickGrace = 0;
         badMobs.clear();
-        guardScanTick = guardEngageTick = 0;
+        guardScanTick = 0;
+        guardEngageMs = 0;
+        frameOk = false;
         gPath = null;
         blockerTicks = 0;
         hitTile = null;
@@ -313,9 +318,11 @@ public final class Autonomous {
             return stepGuardMobile(c, null);
         }
         if (guardTarget != null) {
-            if (ticksActive < guardEngageTick) return null;
-            if (Combat.autoWeapon(c, guardTarget, Config.guardAutoWeapon)) { guardEngageTick = ticksActive + 3; return null; } // let the swap settle
+            if (System.currentTimeMillis() < guardEngageMs) return null;
+            if (Combat.autoWeapon(c, guardTarget, Config.guardAutoWeapon)) { guardEngageMs = System.currentTimeMillis() + 50; return null; } // let the swap settle
+            frameOk = true;
             if (Combat.attack(c, A, guardTarget)) return null;
+            frameOk = false;
             guardTarget = null;
             dropAttackInput();
             setStatus("vigiando");
@@ -331,7 +338,7 @@ public final class Autonomous {
             return null;
         }
         guardTarget = m;
-        guardEngageTick = ticksActive + 3 + (ticksActive & 3); // 150..300 ms "reaction time"
+        guardEngageMs = System.currentTimeMillis() + Combat.reactionMs(me);
         setStatus("atacando " + m.getDisplayName());
         return null;
     }
@@ -370,17 +377,18 @@ public final class Autonomous {
             }
             guardTarget = m;
             guardChaseTicks = 0;
-            guardEngageTick = ticksActive + 3 + (ticksActive & 3);
+            guardEngageMs = System.currentTimeMillis() + Combat.reactionMs(me);
             setStatus("atacando " + m.getDisplayName());
         }
-        if (ticksActive < guardEngageTick) return null;
+        if (System.currentTimeMillis() < guardEngageMs) return null;
         Mob t = guardTarget;
-        if (Combat.autoWeapon(c, t, Config.guardAutoWeapon)) { guardEngageTick = ticksActive + 3; return null; } // short / long range weapon for this distance
+        if (Combat.autoWeapon(c, t, Config.guardAutoWeapon)) { guardEngageMs = System.currentTimeMillis() + 50; return null; } // short / long range weapon for this distance
         boolean ranged = Act.heldItem(me) != null && Act.heldItem(me).item instanceof necesse.inventory.item.toolItem.projectileToolItem.ProjectileToolItem;
         java.awt.Rectangle hb = t.getHitBox();
         float tx = hb.x + hb.width / 2f, ty = hb.y + hb.height / 2f;
         float dx = tx - me.x, dy = ty - me.y;
         double dist = Math.sqrt(dx * dx + dy * dy);
+        frameOk = true;
         boolean can = Combat.attack(c, A, t);
         int reach = Combat.weaponReach(c);
         if (ranged && Config.guardRetreat && !Combat.hasMeleeOption(c, Config.guardAutoWeapon) && dist < Config.guardRetreatTiles * 32) {
@@ -494,6 +502,19 @@ public final class Autonomous {
             if (sq < bestSq) { bestSq = sq; best = m; }
         }
         return best;
+    }
+
+    /**
+     * Every drawn frame: Vigia / Protecao swing the moment the weapon is ready instead of at the next 20 Hz tick.
+     * Only after a tick decided to attack the current target with the weapon in hand; never moves or swaps.
+     */
+    public static void frame(Ctx c) {
+        int mode = active;
+        if ((mode != Config.MODE_GUARD && mode != Config.MODE_PROTECT) || !frameOk || guardTarget == null) return;
+        PlayerMob me = c.me;
+        if (System.currentTimeMillis() < guardEngageMs || !Act.readyToAttack(me) || Act.inMenu(c) || !Act.canAct(c)) return;
+        if (guardTarget.removed() || c.level != startLevel) return;
+        Combat.attack(c, A, guardTarget);
     }
 
     /** World overlay, every frame: ring under the protected one (green) or under the candidate being hovered (yellow). */

@@ -80,6 +80,7 @@ public final class Config {
     public static volatile int aimRadius = 110;           // level pixels around the cursor
     public static volatile boolean aimLead = true;
     public static volatile boolean aimRing = true;        // faint circle around the cursor while the key is held
+    public static volatile boolean aimReactionAuto = true;  // reaction delay follows the weapon's speed
     public static volatile int aimReactionMs = 50;          // wait after a NEW target shows up before the first auto attack
     public static volatile boolean aimAutoAttack = false; // attack the assist target while the aim key is held
     public static volatile boolean autoBestWeapon = false; // swap to the best hotbar weapon before auto attacks
