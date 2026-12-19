@@ -1,0 +1,321 @@
+package soloassist;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.Properties;
+import necesse.engine.GlobalData;
+import necesse.engine.input.InputID;
+
+/**
+ * Settings, kept in the game's cfg folder as soloassist.properties (editable by hand while the game is closed).
+ * Every public static non-final field below is saved and loaded by name (boolean / int / float only).
+ * Anything that must NOT be persisted has to be non-public.
+ */
+public final class Config {
+    /** Bumped when stored values need a one-time migration (see migrate). */
+    public static volatile int cfgVersion = 0;
+
+    // ------------------------------------------------------------------ feature toggles (hotkeys flip these)
+    public static volatile boolean esp = true;
+    public static volatile boolean radar = true;
+    public static volatile boolean panel = true;
+    public static volatile boolean aimAssist = true;   // still only active while the aim key is held
+    public static volatile boolean automation = false; // MASTER switch for everything under "automations"
+    public static volatile boolean colony = true;
+
+    // ------------------------------------------------------------------ panels (ui/Panels)
+    public static final int STYLE_GAME = 0, STYLE_DARK = 1, STYLE_NONE = 2;
+    public static volatile int panelStyle = STYLE_DARK;   // background of every HUD panel
+    public static volatile int panelOpacity = 85;         // percent
+    public static volatile boolean panelsLocked = false;  // locked: no dragging, clicks pass through
+    // top-left corner in HUD pixels; -1 = default spot chosen by the module. Scale in percent.
+    public static volatile int infoX = -1, infoY = -1, infoScale = 100;
+    public static volatile int radarX = -1, radarY = -1, radarScale = 100;
+    public static volatile int colonyX = -1, colonyY = -1, colonyScale = 100;
+    public static volatile int statusX = -1, statusY = -1, statusScale = 100;
+    public static volatile int menuX = -1, menuY = -1;
+
+    // ------------------------------------------------------------------ info panel
+    public static volatile boolean infoWorld = true;    // time, day, coordinates, biome
+    public static volatile boolean infoDps = true;
+    public static volatile boolean infoTarget = true;   // hovered / last hit mob
+    public static volatile boolean infoBuffs = true;
+    public static volatile boolean infoHunger = true;
+    public static volatile boolean infoKeys = true;     // feature on/off line with the hotkeys
+    public static volatile int infoMaxBuffs = 8;
+
+    // ------------------------------------------------------------------ ESP
+    public static final int ESP_MINIMAL = 0, ESP_NORMAL = 1, ESP_FULL = 2;
+    public static volatile int espDetail = ESP_MINIMAL;   // 0 slim bar, 1 corner brackets + bar, 2 full boxes + every label
+    public static volatile int espLabels = 3;             // names shown for the N nearest (the hovered mob always)
+    public static volatile boolean espTracers = false;
+    public static volatile boolean espPickups = false;
+    public static volatile boolean espProjectiles = true; // only the ones flying at the player
+    public static volatile boolean espBossAlways = true;  // bosses ignore the range limit
+    public static volatile int espRange = 1000;           // level pixels
+    public static volatile boolean espEdgeArrows = true;  // arrows on the screen edge for hostile projectiles coming from off screen
+    public static volatile boolean espGroundAreas = true; // outline of the ground attack areas hostile mobs are casting
+
+    // ------------------------------------------------------------------ radar
+    public static volatile int radarRangeTiles = 40;
+    public static volatile int radarSize = 180;           // hud pixels at 100 % scale
+    public static volatile boolean radarOres = true;
+    public static volatile boolean radarChests = true;
+    public static volatile boolean radarMobs = true;
+    public static volatile boolean radarLegend = true;    // text line under the radar
+
+    // ------------------------------------------------------------------ aim assist / combat
+    public static volatile int aimRadius = 110;           // level pixels around the cursor
+    public static volatile boolean aimLead = true;
+    public static volatile boolean aimRing = true;        // faint circle around the cursor while the key is held
+    public static volatile boolean aimAutoAttack = false; // attack the assist target while the aim key is held
+    public static volatile boolean autoBestWeapon = false; // swap to the best hotbar weapon before auto attacks
+
+    // --- etapa 1: mira ---
+    public static volatile int aimPriority = 0;           // 0 nearest cursor, 1 nearest player, 2 lowest health, 3 boss, 4 last attacker
+    public static volatile int aimStrength = 100;         // percent of the way from the cursor to the target
+    public static volatile boolean summonFocus = false;   // summons focus the locked target
+    public static volatile int keyTargetLock = InputID.KEY_COMMA;   // ',' (T and G are vanilla: expression wheel, eraser)
+    public static volatile int keyTargetCycle = InputID.KEY_PERIOD; // '.'
+    // --- fim etapa 1 ---
+
+    // ------------------------------------------------------------------ automations: potions & food
+    public static volatile float potionHealth = 0.35f;    // drink below this fraction
+    public static volatile float eatHunger = 0.10f;       // eat at or below this hunger level
+    public static volatile float manaThreshold = 0.25f;   // drink below this fraction
+    public static volatile boolean autoPotion = true;
+    public static volatile boolean autoEat = true;
+    public static volatile boolean autoMana = true;
+    public static volatile boolean autoBuffPotions = false; // re-drink buff potions when they run out, in combat only
+    public static volatile boolean buffBossOnly = false;    // ...and only with a boss around
+
+    // ------------------------------------------------------------------ automations: inventory
+    public static volatile boolean autoLootChest = false;   // "loot all" when a chest opens
+    public static volatile boolean autoStackChest = false;  // quick-stack into the chest that opens
+    public static volatile boolean autoSortOnClose = false; // sort the backpack when a chest closes
+
+    // ------------------------------------------------------------------ automations: fishing & gathering
+    public static volatile boolean autoReel = true;
+    public static volatile boolean autoRecast = false;      // cast again after each catch while holding a rod
+    public static volatile boolean fishNeedBait = true;     // do not recast without bait
+    public static volatile boolean gatherHold = true;       // keep hitting the pointed tile while the gather key is held
+    public static volatile boolean gatherPin = true;        // stay on the first target even if the cursor drifts
+
+    // ------------------------------------------------------------------ autonomous modes (auto/Autonomous)
+    public static final int MODE_GUARD = 1, MODE_FISH = 2, MODE_GATHER = 3, MODE_ROAM = 4;
+    public static volatile int autoMode = MODE_GUARD;       // the mode the autonomous hotkey starts; never auto-started
+    public static volatile float autoStopHealth = 0.40f;    // every mode stops below this health fraction
+    public static volatile boolean autoStopHostile = true;  // non-guard modes stop when a hostile gets close
+    public static volatile int autoHostileTiles = 8;        // ..."close" in tiles
+    public static volatile int guardRange = 0;              // level pixels; 0 = reach of the held weapon
+    public static volatile boolean radarOnMinimap = true;   // radar drawn on the game's own minimap instead of a separate panel
+    public static volatile boolean watermark = true;        // small "Solo Assist" tag in the corner while loaded and not in panic
+    public static volatile boolean guardRetreat = true;     // Vigia ativo + arma a distancia: recua de inimigos que chegam perto
+    public static volatile int guardRetreatTiles = 5;       // ...distancia (blocos) abaixo da qual recua
+    public static volatile boolean autoEvade = false;       // sidestep hostile projectiles
+    public static volatile boolean guardMove = false;       // Vigia ativo: persegue inimigos (corpo a corpo) / mantem distancia (a distancia)
+    public static volatile int guardChaseTiles = 10;        // Vigia ativo: distancia maxima para notar inimigos
+    public static volatile int autoLeashTiles = 12;         // roam: max distance from the starting point
+    public static volatile boolean autoOres = true;         // gather / roam targets
+    public static volatile boolean autoTrees = true;
+    public static volatile boolean autoPickups = true;      // roam only
+    public static volatile boolean autoSwapTool = true;     // pick pickaxe / axe from the hotbar as needed
+
+    // ------------------------------------------------------------------ defense (auto/Defense)
+    public static volatile boolean defEmergency = false;    // below defEmergencyHealth: use the set / trinket ability (besides potions)
+    public static volatile float defEmergencyHealth = 0.25f;
+    public static volatile boolean defUseSet = true;        // emergency: the armor set bonus ability
+    public static volatile boolean defUseTrinket = true;    // emergency: the trinket ability
+    public static volatile boolean defResummon = false;     // use the summon item again when summons are missing, out of combat
+    public static volatile boolean infoDamageTaken = true;  // incoming damage line in the info panel
+
+    // ------------------------------------------------------------------ hotkeys (InputID key codes, -1 = none)
+    // Letters only: free in vanilla (H I K L N O P U Y) and present on a laptop keyboard. F7/F10/F11 are hard-coded.
+    public static volatile int keyMenu = InputID.KEY_O;
+    public static volatile int keyEsp = InputID.KEY_H;
+    public static volatile int keyRadar = InputID.KEY_N;
+    public static volatile int keyPanel = InputID.KEY_I;
+    public static volatile int keyAutomation = InputID.KEY_U;
+    public static volatile int keyColony = InputID.KEY_K;
+    public static volatile int keyAimToggle = InputID.KEY_Y;
+    public static volatile int keyAutonomous = InputID.KEY_L;
+    public static volatile int keyBestWeapon = InputID.KEY_P;
+    public static volatile int keyQuickStack = -1;
+    public static volatile int keySortInv = -1;
+    public static volatile int keyPanic = InputID.KEY_DELETE;
+    public static volatile int keyAimHold = InputID.KEY_LEFT_ALT;    // held
+    public static volatile int keyGatherHold = InputID.KEY_LEFT_ALT; // held; shares the key, the held item decides
+
+    private static final int VERSION = 2;
+    /** Set by load() when stored hotkeys were replaced; Hooks announces it once in chat. Not persisted. */
+    static volatile boolean keysMigrated;
+
+    private Config() {}
+
+    private static File file() {
+        return new File(GlobalData.cfgPath() + "soloassist.properties");
+    }
+
+    public static synchronized void load() {
+        File f = file();
+        boolean existed = f.isFile();
+        boolean dirty = !existed;
+        if (existed) {
+            Properties p = new Properties();
+            try (FileInputStream in = new FileInputStream(f)) {
+                p.load(in);
+            } catch (Exception e) {
+                System.err.println("[SoloAssist] could not read " + f + ": " + e);
+            }
+            for (Field fld : Config.class.getDeclaredFields()) {
+                if (!isSetting(fld)) continue;
+                String v = p.getProperty(fld.getName());
+                if (v == null) continue;
+                try {
+                    v = v.trim();
+                    if (fld.getType() == boolean.class) fld.setBoolean(null, Boolean.parseBoolean(v));
+                    else if (fld.getType() == int.class) fld.setInt(null, Integer.parseInt(v));
+                    else if (fld.getType() == float.class) fld.setFloat(null, Float.parseFloat(v));
+                } catch (Exception e) {
+                    System.err.println("[SoloAssist] bad value for " + fld.getName() + ": " + v);
+                }
+            }
+            if (migrate(p)) dirty = true;
+        }
+        if (cfgVersion != VERSION) { cfgVersion = VERSION; dirty = true; }
+        clampAll();
+        if (dirty) save();
+    }
+
+    /**
+     * v1 files carry numpad and F-key defaults. Numpad codes are always replaced (this keyboard has none); the old
+     * F-key defaults only when the file predates v2 and still holds exactly the v1 default for that action.
+     */
+    private static boolean migrate(Properties p) {
+        boolean old = cfgVersion < VERSION;
+        boolean changed = false;
+        changed |= migrateKey("keyEsp", old ? InputID.KEY_F6 : Integer.MIN_VALUE, InputID.KEY_H);
+        changed |= migrateKey("keyRadar", Integer.MIN_VALUE, InputID.KEY_N);
+        changed |= migrateKey("keyPanel", old ? InputID.KEY_F8 : Integer.MIN_VALUE, InputID.KEY_I);
+        changed |= migrateKey("keyAutomation", old ? InputID.KEY_F9 : Integer.MIN_VALUE, InputID.KEY_U);
+        changed |= migrateKey("keyColony", Integer.MIN_VALUE, InputID.KEY_K);
+        changed |= migrateKey("keyAimToggle", Integer.MIN_VALUE, InputID.KEY_Y);
+        changed |= migrateKey("keyAimHold", Integer.MIN_VALUE, InputID.KEY_LEFT_ALT);
+        changed |= migrateKey("keyMenu", Integer.MIN_VALUE, InputID.KEY_O);
+        changed |= migrateKey("keyAutonomous", Integer.MIN_VALUE, InputID.KEY_L);
+        changed |= migrateKey("keyBestWeapon", Integer.MIN_VALUE, InputID.KEY_P);
+        changed |= migrateKey("keyGatherHold", Integer.MIN_VALUE, InputID.KEY_LEFT_ALT);
+        changed |= migrateKey("keyQuickStack", Integer.MIN_VALUE, -1);
+        changed |= migrateKey("keySortInv", Integer.MIN_VALUE, -1);
+        if (changed) keysMigrated = true;
+        // v1 drew tracers by default; the v2 default look is the discreet one
+        if (old && p.getProperty("espDetail") == null && espTracers) { espTracers = false; changed = true; }
+        return changed;
+    }
+
+    private static boolean migrateKey(String field, int oldDefault, int newDefault) {
+        try {
+            Field f = Config.class.getDeclaredField(field);
+            int v = f.getInt(null);
+            if (!isNumpad(v) && v != oldDefault) return false;
+            if (v == newDefault) return false;
+            f.setInt(null, newDefault);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** GLFW keypad block: KP_0 (320) .. KP_EQUAL (336). */
+    public static boolean isNumpad(int key) {
+        return key >= InputID.KEY_KP_0 && key <= InputID.KEY_KP_EQUAL;
+    }
+
+    /** Keeps every tunable inside a sane range. Call after changing values from the menu. */
+    public static void clampAll() {
+        panelStyle = clamp(panelStyle, STYLE_GAME, STYLE_NONE);
+        panelOpacity = clamp(panelOpacity, 30, 100);
+        infoScale = clamp(infoScale, 60, 200);
+        radarScale = clamp(radarScale, 60, 250);
+        colonyScale = clamp(colonyScale, 60, 200);
+        statusScale = clamp(statusScale, 60, 200);
+        infoMaxBuffs = clamp(infoMaxBuffs, 0, 30);
+        espDetail = clamp(espDetail, ESP_MINIMAL, ESP_FULL);
+        espLabels = clamp(espLabels, 0, 30);
+        espRange = clamp(espRange, 200, 4000);
+        radarRangeTiles = clamp(radarRangeTiles, 10, 80);
+        radarSize = clamp(radarSize, 100, 400);
+        aimRadius = clamp(aimRadius, 20, 400);
+        aimPriority = clamp(aimPriority, 0, 4);
+        aimStrength = clamp(aimStrength, 0, 100);
+        potionHealth = clamp(potionHealth, 0.05f, 0.9f);
+        eatHunger = clamp(eatHunger, 0f, 0.9f);
+        manaThreshold = clamp(manaThreshold, 0.05f, 0.9f);
+        autoMode = clamp(autoMode, MODE_GUARD, MODE_ROAM);
+        autoStopHealth = clamp(autoStopHealth, 0.1f, 0.9f);
+        autoHostileTiles = clamp(autoHostileTiles, 2, 30);
+        guardRange = clamp(guardRange, 0, 1200);
+        guardChaseTiles = clamp(guardChaseTiles, 3, 25);
+        guardRetreatTiles = clamp(guardRetreatTiles, 2, 12);
+        defEmergencyHealth = clamp(defEmergencyHealth, 0.05f, 0.8f);
+        autoLeashTiles = clamp(autoLeashTiles, 3, 40);
+    }
+
+    public static synchronized void save() {
+        Properties p = new Properties();
+        try {
+            for (Field fld : Config.class.getDeclaredFields()) {
+                if (isSetting(fld)) p.setProperty(fld.getName(), String.valueOf(fld.get(null)));
+            }
+            File f = file();
+            File dir = f.getParentFile();
+            if (dir != null) dir.mkdirs();
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                p.store(out, "Solo Assist");
+            }
+        } catch (Exception e) {
+            System.err.println("[SoloAssist] could not save settings: " + e);
+        }
+    }
+
+    // ------------------------------------------------------------------ access by name (menu, key binds, panels)
+
+    public static int getInt(String field) {
+        try { return Config.class.getDeclaredField(field).getInt(null); } catch (Throwable t) { return -1; }
+    }
+
+    public static void setInt(String field, int value) {
+        try { Config.class.getDeclaredField(field).setInt(null, value); } catch (Throwable t) { /* unknown field */ }
+    }
+
+    public static boolean getBool(String field) {
+        try { return Config.class.getDeclaredField(field).getBoolean(null); } catch (Throwable t) { return false; }
+    }
+
+    public static void setBool(String field, boolean value) {
+        try { Config.class.getDeclaredField(field).setBoolean(null, value); } catch (Throwable t) { /* unknown field */ }
+    }
+
+    public static float getFloat(String field) {
+        try { return Config.class.getDeclaredField(field).getFloat(null); } catch (Throwable t) { return 0f; }
+    }
+
+    public static void setFloat(String field, float value) {
+        try { Config.class.getDeclaredField(field).setFloat(null, value); } catch (Throwable t) { /* unknown field */ }
+    }
+
+    private static boolean isSetting(Field f) {
+        int m = f.getModifiers();
+        return Modifier.isPublic(m) && Modifier.isStatic(m) && !Modifier.isFinal(m);
+    }
+
+    private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    private static float clamp(float v, float lo, float hi) {
+        if (Float.isNaN(v)) return lo;
+        return Math.max(lo, Math.min(hi, v));
+    }
+}

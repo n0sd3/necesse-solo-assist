@@ -1,0 +1,693 @@
+package soloassist.auto;
+
+import java.awt.Color;
+import java.awt.Point;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.function.BiPredicate;
+import necesse.engine.Settings;
+import necesse.engine.util.pathfinding.PathResult;
+import necesse.entity.mobs.Mob;
+import necesse.entity.mobs.PlayerMob;
+import necesse.entity.mobs.ai.path.FinalPathPoint;
+import necesse.entity.mobs.ai.path.PathOptions;
+import necesse.entity.mobs.ai.path.TilePathfinding;
+import necesse.entity.pickup.ItemPickupEntity;
+import necesse.entity.pickup.PickupEntity;
+import necesse.inventory.InventoryItem;
+import necesse.inventory.item.toolItem.ToolDamageItem;
+import necesse.level.gameObject.GameObject;
+import necesse.level.maps.Level;
+import soloassist.Config;
+import soloassist.Ctx;
+import soloassist.Hooks;
+import soloassist.Keys;
+import soloassist.ui.Panels;
+
+/**
+ * Autonomous modes: run by themselves after one key press, with a visible indicator, and stop on anything that
+ * looks like the player taking over. The start / stop envelope comes first, the per-mode behaviour (step*
+ * methods) after it. Client thread only.
+ *
+ *   MODE_GUARD  - stands still and attacks hostiles that come into reach of the held weapon.
+ *   MODE_FISH   - cast, reel, cast again with the rod in hand.
+ *   MODE_GATHER - stands still and mines ores / chops trees within tool reach.
+ *   MODE_ROAM   - EXPERIMENTAL: walks to ores, trees and dropped items inside a leash radius of the start point.
+ */
+public final class Autonomous {
+    private static final int SLOT = 16;
+    private static final long NOTICE_MILLIS = 6000;
+    private static final int GRACE_TICKS = 10; // the key that started the mode may still be travelling
+
+    private static volatile int active;        // 0 = none, else Config.MODE_*
+    private static Level startLevel;
+    private static float startX, startY;
+    private static int ticksActive;
+    private static String status = "";         // one short line under the mode name
+    private static String notice;              // why the last run ended
+    private static long noticeAt;
+
+    private Autonomous() {}
+
+    public static boolean isActive() { return active != 0; }
+
+    /** Running mode (Config.MODE_*), 0 when none. */
+    public static int mode() { return active; }
+
+    public static String modeName(int mode) {
+        switch (mode) {
+            case Config.MODE_GUARD: return "Vigia";
+            case Config.MODE_FISH: return "Pesca";
+            case Config.MODE_GATHER: return "Coleta parada";
+            case Config.MODE_ROAM: return "Coleta andando";
+            default: return "-";
+        }
+    }
+
+    /** Level position the current run started at (leash centre). */
+    public static float startX() { return startX; }
+    public static float startY() { return startY; }
+
+    /** Hotkey: stop the running mode, or start Config.autoMode. */
+    public static void toggle(Ctx c) {
+        if (isActive()) stop(c, "parado pelo atalho");
+        else start(c, Config.autoMode);
+    }
+
+    /** @return true when the mode started. Refuses (with a chat line) while the master switch is off. */
+    public static boolean start(Ctx c, int mode) {
+        if (mode < Config.MODE_GUARD || mode > Config.MODE_ROAM) return false;
+        if (!Config.automation) {
+            Hooks.chat(c, "Ligue a automacao (" + Keys.BINDS[Keys.AUTOMATION].keyName() + ") antes de iniciar um modo autonomo.");
+            return false;
+        }
+        if (!Act.canAct(c) || Act.inMenu(c)) return false;
+        if (isActive()) stop(c, null);
+        String why = cannotStart(c, mode);
+        if (why != null) {
+            Hooks.chat(c, "Modo " + modeName(mode) + " nao iniciado: " + why);
+            return false;
+        }
+        startLevel = c.level;
+        startX = c.me.x;
+        startY = c.me.y;
+        ticksActive = 0;
+        resetRun();
+        status = "";
+        notice = null;
+        active = mode;
+        Hooks.chat(c, "Modo autonomo " + modeName(mode) + " iniciado. " + Keys.BINDS[Keys.AUTONOMOUS].keyName()
+                + " ou qualquer movimento para parar.");
+        return true;
+    }
+
+    /** Stops the running mode and lets go of every faked input. {@code reason} (pt-BR) may be null for silence. */
+    public static void stop(Ctx c, String reason) {
+        int was = active;
+        active = 0;
+        boolean ours = InputFake.owner() == InputFake.AUTONOMOUS;
+        InputFake.release(InputFake.AUTONOMOUS);
+        startLevel = null;
+        resetRun();
+        if (was == 0) return;
+        try {
+            // only end attacks this mode started, and never the click the player just used to take over
+            if (ours && !soloassist.Keys.userClicking() && c != null && c.me != null) Act.stopAttack(c.me);
+        } catch (Throwable t) { Hooks.report(SLOT, "autonomo stop", t); }
+        if (reason != null) {
+            notice = modeName(was) + " parou: " + reason;
+            noticeAt = System.currentTimeMillis();
+            Hooks.chat(c, "Modo autonomo " + notice);
+        }
+    }
+
+    /** Called by Automation.tick at 20 Hz while the master switch is on and the game accepts input. */
+    public static void tick(Ctx c) {
+        int mode = active;
+        if (mode == 0) return;
+        ticksActive++;
+        PlayerMob me = c.me;
+        String why = null;
+        if (c.level != startLevel) why = "mudou de area";
+        else if (Act.inMenu(c)) why = "menu aberto";
+        else if (Settings.hideUI) why = "interface escondida (o indicador nao apareceria)";
+        else if (ticksActive > GRACE_TICKS && Keys.userMoving()) why = "voce se moveu";
+        else if (ticksActive > GRACE_TICKS && Keys.userClicking()) why = "voce clicou";
+        else if (me.getHealthPercent() < Config.autoStopHealth) why = "vida baixa";
+        else if (mode != Config.MODE_GUARD && Config.autoStopHostile
+                && Act.nearestHostile(me, Config.autoHostileTiles * 32, false) != null) why = "inimigo por perto";
+        if (why != null) { stop(c, why); return; }
+
+        String end;
+        switch (mode) {
+            case Config.MODE_GUARD: end = stepGuard(c); break;
+            case Config.MODE_FISH: end = stepFish(c); break;
+            case Config.MODE_GATHER: end = stepGather(c); break;
+            case Config.MODE_ROAM: end = stepRoam(c); break;
+            default: end = "modo desconhecido"; break;
+        }
+        if (end != null) stop(c, end);
+    }
+
+    /** HUD, every draw: the indicator while a mode runs, and for a few seconds the reason it stopped. */
+    public static void drawHud(Ctx c) {
+        int mode = active;
+        String title, line;
+        Color tint = null;
+        if (mode != 0) {
+            title = "AUTONOMO: " + modeName(mode);
+            line = status == null || status.isEmpty() ? "[" + Keys.BINDS[Keys.AUTONOMOUS].keyName() + "] para parar" : status;
+        } else if (notice != null && System.currentTimeMillis() - noticeAt < NOTICE_MILLIS) {
+            title = "AUTONOMO";
+            line = notice;
+        } else {
+            return;
+        }
+        int id = Panels.STATUS;
+        int big = Panels.s(id, 16), small = Panels.s(id, 12), pad = Panels.s(id, Panels.PAD);
+        int w = Math.max(soloassist.Draw.textWidth(title, big), soloassist.Draw.textWidth(line, small)) + pad * 2;
+        int h = pad * 2 + big + small + Panels.s(id, 4);
+        Panels.Box b = Panels.begin(c, id, w, h, (c.window.getHudWidth() - w) / 2, defaultY(c));
+        if (b == null) return;
+        // pulse while running so it is hard to miss
+        boolean on = mode == 0 || (System.currentTimeMillis() / 500) % 2 == 0;
+        b.text(title, b.x + b.pad, b.y + b.pad, big, mode == 0 ? b.dim : (on ? b.warn : b.text));
+        b.text(line, b.x + b.pad, b.y + b.pad + big + b.s(4), small, b.text);
+    }
+
+    // below the colony alerts when they are showing, so the two centred panels do not stack
+    private static int defaultY(Ctx c) {
+        int y = c.window.getHudHeight() / 4;
+        java.awt.Rectangle col = Panels.bounds(Panels.COLONY);
+        return col == null ? y : Math.max(y, col.y + col.height + 8);
+    }
+
+    public static void onLeftWorld() {
+        active = 0;
+        startLevel = null;
+        resetRun();
+        InputFake.release(InputFake.AUTONOMOUS);
+    }
+
+    /** Modes call this to describe what they are doing ("minerando ferro", "esperando peixe"). */
+    public static void setStatus(String s) { status = s == null ? "" : s; }
+
+    // ------------------------------------------------------------------ per-mode behaviour
+
+    private static final int A = InputFake.AUTONOMOUS;
+    private static final int REACH_SCAN_TILES = 8;   // scan bound for "hittable from here" (Gather filters by real reach)
+    private static final int IDLE_STOP_TICKS = 60;   // ~3 s with nothing to do
+    private static final int HIT_MAX_TICKS = 400;    // 20 s on one tile = the tool cannot break it
+    private static final int BLOCKER_TICKS = 20;     // a fishing blocker must hold for 1 s before it stops the mode
+    private static final int PATH_ITERATIONS = 2000;
+    private static final int MAX_PATH_FAILS = 8;
+    private static final int GOAL_NONE = 0, GOAL_TILE = 1, GOAL_PICKUP = 2;
+
+    // guard
+    private static Mob guardTarget;
+    private static int guardScanTick, guardEngageTick;
+    // fish
+    private static int blockerTicks;
+    // gather + roam: the tile being hit
+    private static Point hitTile;
+    private static int hitTicks, idleTicks;
+    // roam
+    private static int goal, goalX, goalY;           // tile coordinates of the goal (pickups: their tile)
+    private static ItemPickupEntity goalPickup;
+    private static ArrayList<FinalPathPoint> path;
+    private static int pathIdx, arriveTicks, stuckCount, probeTick, nextDecideTick, pathFails;
+    private static float probeX, probeY, lastX, lastY;
+    private static boolean haveLast;
+    private static final HashSet<Long> badTiles = new HashSet<Long>();
+    private static final HashSet<Integer> badPickups = new HashSet<Integer>();
+
+    /** Forgets everything a run accumulated (also drops entity / level references). */
+    private static void resetRun() {
+        guardTarget = null;
+        guardChaseTicks = 0;
+        badMobs.clear();
+        guardScanTick = guardEngageTick = 0;
+        blockerTicks = 0;
+        hitTile = null;
+        hitTicks = idleTicks = 0;
+        clearGoal();
+        stuckCount = pathFails = nextDecideTick = 0;
+        haveLast = false;
+        badTiles.clear();
+        badPickups.clear();
+    }
+
+    /** @return pt-BR reason the mode cannot start (wrong item in hand...), or null. */
+    private static String cannotStart(Ctx c, int mode) {
+        switch (mode) {
+            case Config.MODE_GUARD:
+                if (Combat.holdingWeapon(c)) return null;
+                if (Config.autoBestWeapon && Combat.bestWeaponSlot(c) != -1) return null;
+                return "segure uma arma";
+            case Config.MODE_FISH:
+                return Fishing.blocker(c);
+            case Config.MODE_ROAM:
+                if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento (autoridade estrita)";
+                if (!Config.autoOres && !Config.autoTrees && !Config.autoPickups) return "nenhum alvo ativado no menu";
+                if ((Config.autoOres || Config.autoTrees) && !hasTool(c) && !Config.autoPickups) return "sem ferramenta na barra";
+                return null;
+            case Config.MODE_GATHER:
+                if (!Config.autoOres && !Config.autoTrees) return "ative minerios ou arvores no menu";
+                return hasTool(c) ? null : "segure uma picareta ou um machado";
+            default:
+                return "modo desconhecido";
+        }
+    }
+
+    /** Each step returns null to keep going or a pt-BR reason to stop. Use InputFake owner AUTONOMOUS only. */
+    private static String stepGuard(Ctx c) {
+        PlayerMob me = c.me;
+        if (!Combat.holdingWeapon(c)) {
+            // the hotbar keys are not a stop condition, so the item in hand can change under us
+            int best = Config.autoBestWeapon ? Combat.bestWeaponSlot(c) : -1;
+            if (best == -1) return "sem arma na mao";
+            Act.selectHotbar(me, best);
+            return null;
+        }
+        if (Config.guardMove) return stepGuardMobile(c);
+        if (guardTarget != null) {
+            if (ticksActive < guardEngageTick) return null;
+            if (Combat.attack(c, A, guardTarget)) return null;
+            guardTarget = null;
+            dropAttackInput();
+            setStatus("vigiando");
+        }
+        if (ticksActive < guardScanTick) return null;
+        guardScanTick = ticksActive + 4;
+        int reach = Combat.weaponReach(c);
+        // never walks, so looking further than the weapon reaches is pointless; the margin covers big hit boxes
+        int range = Config.guardRange > 0 ? Math.min(Config.guardRange, reach + 48) : reach + 48;
+        Mob m = Act.nearestHostile(me, range, true);
+        if (m == null) {
+            setStatus("vigiando");
+            return null;
+        }
+        if (Config.autoBestWeapon && Act.readyToAttack(me)) {
+            int best = Combat.bestWeaponSlot(c);
+            if (best != -1) Act.selectHotbar(me, best);
+        }
+        guardTarget = m;
+        guardEngageTick = ticksActive + 3 + (ticksActive & 3); // 150..300 ms "reaction time"
+        setStatus("atacando " + m.getDisplayName());
+        return null;
+    }
+
+    private static final HashSet<Integer> badMobs = new HashSet<Integer>();
+    private static int guardChaseTicks;
+
+    /** Vigia ativo: chase melee targets, kite ranged ones, walk back to the start point when idle. */
+    private static String stepGuardMobile(Ctx c) {
+        PlayerMob me = c.me;
+        if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento";
+        if (ticksActive % 200 == 0) badMobs.clear();
+        if (guardTarget != null) {
+            boolean drop = guardTarget.removed() || !guardTarget.isHostile || guardTarget.getLevel() != me.getLevel();
+            if (!drop && ++guardChaseTicks > 300) { badMobs.add(guardTarget.getUniqueID()); drop = true; } // cannot get to it
+            if (!drop && !inLeash((int) Math.floor(guardTarget.x / 32f), (int) Math.floor(guardTarget.y / 32f))) drop = true;
+            if (drop) { guardTarget = null; dropAttackInput(); }
+        }
+        if (guardTarget == null) {
+            Mob m = ticksActive < guardScanTick ? null : Act.nearestHostile(me, Config.guardChaseTiles * 32, false);
+            if (ticksActive >= guardScanTick) guardScanTick = ticksActive + 4;
+            if (m != null && (badMobs.contains(m.getUniqueID())
+                    || !inLeash((int) Math.floor(m.x / 32f), (int) Math.floor(m.y / 32f)))) m = null;
+            if (m == null) {
+                float hx = startX - me.x, hy = startY - me.y;
+                if (hx * hx + hy * hy > 48f * 48f) { InputFake.moveTowards(A, me, startX, startY, 6f); setStatus("voltando ao ponto"); }
+                else { InputFake.move(A, 0, 0); setStatus("vigiando"); }
+                return null;
+            }
+            if (Config.autoBestWeapon && Act.readyToAttack(me)) {
+                int best = Combat.bestWeaponSlot(c);
+                if (best != -1) Act.selectHotbar(me, best);
+            }
+            guardTarget = m;
+            guardChaseTicks = 0;
+            guardEngageTick = ticksActive + 3 + (ticksActive & 3);
+            setStatus("atacando " + m.getDisplayName());
+        }
+        if (ticksActive < guardEngageTick) return null;
+        Mob t = guardTarget;
+        boolean ranged = Act.heldItem(me) != null && Act.heldItem(me).item instanceof necesse.inventory.item.toolItem.projectileToolItem.ProjectileToolItem;
+        java.awt.Rectangle hb = t.getHitBox();
+        float tx = hb.x + hb.width / 2f, ty = hb.y + hb.height / 2f;
+        float dx = tx - me.x, dy = ty - me.y;
+        double dist = Math.sqrt(dx * dx + dy * dy);
+        boolean can = Combat.attack(c, A, t);
+        int reach = Combat.weaponReach(c);
+        if (ranged && Config.guardRetreat && dist < Config.guardRetreatTiles * 32) {
+            // too close for a ranged weapon: step away, never into a wall or out of the leash radius
+            int rx = dx > 8 ? -1 : (dx < -8 ? 1 : 0), ry = dy > 8 ? -1 : (dy < -8 ? 1 : 0);
+            if (!retreatOk(me, rx, ry)) {
+                // try one axis at a time before giving up and just shooting
+                if (rx != 0 && retreatOk(me, rx, 0)) ry = 0;
+                else if (ry != 0 && retreatOk(me, 0, ry)) rx = 0;
+                else { rx = 0; ry = 0; }
+            }
+            InputFake.move(A, rx, ry);
+        } else if (!can || (!ranged && dist > Math.max(reach * 0.6, 40))) {
+            InputFake.moveTowards(A, me, tx, ty, 6f);
+        } else {
+            InputFake.move(A, 0, 0);
+        }
+        return null;
+    }
+
+    private static boolean retreatOk(PlayerMob me, int dx, int dy) {
+        if (dx == 0 && dy == 0) return false;
+        if (Evade.blocked(me.getLevel(), me, dx, dy)) return false;
+        return inLeash((int) Math.floor((me.x + dx * 32f) / 32f), (int) Math.floor((me.y + dy * 32f) / 32f));
+    }
+
+    private static String stepFish(Ctx c) {
+        String blocker = Fishing.blocker(c);
+        if (blocker != null) {
+            if (++blockerTicks >= BLOCKER_TICKS) return blocker;
+            return null;
+        }
+        blockerTicks = 0;
+        if (Fishing.myEvent(c.level) != null) {
+            setStatus("esperando peixe"); // the reel itself is done by Fishing.tick
+            return null;
+        }
+        setStatus(Fishing.recast(c) ? "linha lancada" : "lancando a linha");
+        return null;
+    }
+
+    private static String stepGather(Ctx c) {
+        String end = hitStep(c);
+        if (end != null) return end;
+        if (hitTile != null) return null;
+        if (ticksActive % 5 == 0) {
+            Point p = Gather.findTarget(c, REACH_SCAN_TILES, Config.autoOres, Config.autoTrees, true);
+            if (p != null && !badTiles.contains(key(p.x, p.y))) {
+                beginHit(c, p);
+                return null;
+            }
+        }
+        if (++idleTicks >= IDLE_STOP_TICKS) return "nada ao alcance";
+        setStatus("procurando");
+        return null;
+    }
+
+    private static String stepRoam(Ctx c) {
+        PlayerMob me = c.me;
+        if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento";
+        if (haveLast) {
+            float jx = me.x - lastX, jy = me.y - lastY;
+            // far more than one tick of walking or riding: a snap-back or a teleport
+            if (jx * jx + jy * jy > 96f * 96f) return "a posicao mudou de repente";
+        }
+        haveLast = true;
+        lastX = me.x;
+        lastY = me.y;
+        float leash = Config.autoLeashTiles * 32f;
+        float sx = me.x - startX, sy = me.y - startY;
+        if (sx * sx + sy * sy > (leash + 96f) * (leash + 96f)) return "saiu do limite de distancia";
+        if (ticksActive % 20 == 0 && inventoryFull(c)) return "inventario cheio";
+
+        // 1. keep hitting the current tile
+        if (hitTile != null) {
+            InputFake.move(A, 0, 0);
+            hitStep(c); // a tile that will not break is blacklisted there; it does not end a roam
+            if (hitTile == null) nextDecideTick = ticksActive + 6 + (ticksActive & 7);
+            return null;
+        }
+
+        // 2. anything hittable from where the player stands (also while walking somewhere else)
+        if ((Config.autoOres || Config.autoTrees) && ticksActive % 5 == 0) {
+            Point p = Gather.findTarget(c, REACH_SCAN_TILES, Config.autoOres, Config.autoTrees, true);
+            if (p != null && inLeash(p.x, p.y) && !badTiles.contains(key(p.x, p.y))) {
+                clearGoal();
+                InputFake.move(A, 0, 0);
+                beginHit(c, p);
+                return null;
+            }
+        }
+
+        // 3. walk to the goal
+        if (goal != GOAL_NONE) return followGoal(c);
+
+        // 4. pick the next goal (not every tick: scans and pathfinding are not free, and a short pause looks sane)
+        InputFake.move(A, 0, 0);
+        if (ticksActive < nextDecideTick) return null;
+        nextDecideTick = ticksActive + 20;
+        Point far = null;
+        if (Config.autoOres || Config.autoTrees) {
+            far = Gather.findTarget(c, Config.autoLeashTiles, Config.autoOres, Config.autoTrees, false);
+            if (far != null && (!inLeash(far.x, far.y) || badTiles.contains(key(far.x, far.y)))) far = null;
+            if (far == null && hasTool(c)) far = scanLeash(c);
+        }
+        if (far != null) {
+            goal = GOAL_TILE;
+            goalX = far.x;
+            goalY = far.y;
+            goalPickup = null;
+        } else if (Config.autoPickups) {
+            ItemPickupEntity p = nearestPickup(c);
+            if (p != null) {
+                goal = GOAL_PICKUP;
+                goalX = (int) Math.floor(p.x / 32f);
+                goalY = (int) Math.floor(p.y / 32f);
+                goalPickup = p;
+            }
+        }
+        if (goal == GOAL_NONE) {
+            idleTicks += 20;
+            if (idleTicks >= IDLE_STOP_TICKS) return "nada para coletar por perto";
+            setStatus("procurando");
+            return null;
+        }
+        idleTicks = 0;
+        stuckCount = 0;
+        if (!computePath(c)) {
+            failGoal();
+            if (++pathFails >= MAX_PATH_FAILS) return "nenhum alvo alcancavel";
+            nextDecideTick = ticksActive + 6;
+            return null;
+        }
+        pathFails = 0;
+        setStatus(goal == GOAL_PICKUP ? "indo pegar item" : "indo ate " + c.level.getObject(goalX, goalY).getDisplayName());
+        return null;
+    }
+
+    // ------------------------------------------------------------------ shared pieces
+
+    private static void beginHit(Ctx c, Point p) {
+        hitTile = p;
+        hitTicks = 0;
+        idleTicks = 0;
+        GameObject o = c.level.getObject(p.x, p.y);
+        setStatus((o.isTree ? "cortando " : "minerando ") + o.getDisplayName());
+    }
+
+    /**
+     * One tick on {@link #hitTile}. @return null while fine (hitTile is null when the tile is finished), or a
+     * reason when the tile would not break.
+     */
+    private static String hitStep(Ctx c) {
+        if (hitTile == null) return null;
+        Point p = hitTile;
+        if (isWanted(c.level, p.x, p.y) && Gather.hitTile(c, A, p.x, p.y)) {
+            if (++hitTicks < HIT_MAX_TICKS) return null;
+            badTiles.add(key(p.x, p.y));
+            hitTile = null;
+            dropAttackInput();
+            return "nao consegui quebrar o alvo";
+        }
+        hitTile = null;
+        dropAttackInput();
+        return null;
+    }
+
+    /** Lets go of the attack button and the forced aim, keeps the ownership (and any movement). */
+    private static void dropAttackInput() {
+        if (InputFake.owner() != A) return;
+        InputFake.mouse1(A, false);
+        InputFake.clearAim(A);
+    }
+
+    private static boolean isWanted(Level level, int tx, int ty) {
+        GameObject o = level.getObject(tx, ty);
+        return o != null && ((Config.autoOres && o.isOre) || (Config.autoTrees && Gather.isTree(o)))
+                && !Gather.inSettlement(level, tx, ty);
+    }
+
+    private static boolean hasTool(Ctx c) {
+        InventoryItem held = Act.heldItem(c.me);
+        if (held != null && held.item instanceof ToolDamageItem) return true;
+        if (!Config.autoSwapTool || c.me.hotbarLocked) return false;
+        for (int i = 0; i <= 9; i++) {
+            InventoryItem ii = c.me.getInv().main.getItem(i);
+            if (ii != null && ii.item instanceof ToolDamageItem) return true;
+        }
+        return false;
+    }
+
+    private static long key(int x, int y) {
+        return ((long) x << 32) | (y & 0xffffffffL);
+    }
+
+    // ------------------------------------------------------------------ roam internals
+
+    private static boolean inLeash(int tx, int ty) {
+        float dx = tx * 32 + 16 - startX, dy = ty * 32 + 16 - startY;
+        float leash = Config.autoLeashTiles * 32f;
+        return dx * dx + dy * dy <= leash * leash;
+    }
+
+    private static void clearGoal() {
+        goal = GOAL_NONE;
+        goalPickup = null;
+        path = null;
+        pathIdx = 0;
+        arriveTicks = 0;
+    }
+
+    /** The goal cannot be reached: never pick it again during this run. */
+    private static void failGoal() {
+        if (goal == GOAL_TILE) badTiles.add(key(goalX, goalY));
+        else if (goal == GOAL_PICKUP && goalPickup != null) badPickups.add(goalPickup.getUniqueID());
+        clearGoal();
+    }
+
+    private static String followGoal(Ctx c) {
+        PlayerMob me = c.me;
+        if (goal == GOAL_TILE && !isWanted(c.level, goalX, goalY)) { clearGoal(); return null; }
+        if (goal == GOAL_PICKUP && (goalPickup == null || goalPickup.removed())) { clearGoal(); return null; }
+        if (path == null) { failGoal(); return null; }
+
+        if (ticksActive - probeTick >= 20) {
+            float mx = me.x - probeX, my = me.y - probeY;
+            if (mx * mx + my * my < 10f * 10f && arriveTicks == 0) {
+                if (++stuckCount >= 2) return "caminho bloqueado";
+                if (!computePath(c)) { failGoal(); return null; }
+            }
+            probeTick = ticksActive;
+            probeX = me.x;
+            probeY = me.y;
+        }
+
+        while (pathIdx < path.size()) {
+            FinalPathPoint wp = path.get(pathIdx);
+            float wx = wp.x * 32 + 16, wy = wp.y * 32 + 16;
+            if (Math.abs(wx - me.x) <= 10f && Math.abs(wy - me.y) <= 10f) { pathIdx++; continue; }
+            InputFake.moveTowards(A, me, wx, wy, 6f);
+            return null;
+        }
+
+        // waypoints done
+        if (goal == GOAL_PICKUP) {
+            float dx = goalPickup.x - me.x, dy = goalPickup.y - me.y;
+            // inside the server's attraction range the item flies in by itself
+            if (dx * dx + dy * dy > 36f * 36f && ++arriveTicks <= 40) {
+                InputFake.moveTowards(A, me, goalPickup.x, goalPickup.y, 6f);
+                return null;
+            }
+            InputFake.move(A, 0, 0);
+            if (++arriveTicks > 60) failGoal(); // still lying there: not for us (cooldown, reserved, full stack)
+            return null;
+        }
+        // next to the tile: the in-reach scan takes over within a few ticks; if it does not, no tool can hit it
+        InputFake.move(A, 0, 0);
+        if (++arriveTicks > 12) failGoal();
+        return null;
+    }
+
+    /** Path from the player to the goal; every waypoint has to stay inside the leash. */
+    private static boolean computePath(Ctx c) {
+        path = null;
+        pathIdx = 0;
+        arriveTicks = 0;
+        probeTick = ticksActive;
+        probeX = c.me.x;
+        probeY = c.me.y;
+        BiPredicate<Point, Point> at = goal == GOAL_TILE
+                ? TilePathfinding.isAtOrAdjacentObject(c.level, goalX, goalY) : SAME_TILE;
+        PathResult<Point, TilePathfinding> res = TilePathfinding.findPath(c.client.tickManager(), c.me, goalX, goalY,
+                new PathOptions(), at, PATH_ITERATIONS);
+        if (res == null || !res.foundTarget || res.path == null) return false;
+        ArrayList<FinalPathPoint> pts = TilePathfinding.reducePathPoints(res.finder, res.path);
+        if (pts == null) return false;
+        float limit = Config.autoLeashTiles * 32f + 64f;
+        for (int i = 0; i < pts.size(); i++) {
+            FinalPathPoint p = pts.get(i);
+            float dx = p.x * 32 + 16 - startX, dy = p.y * 32 + 16 - startY;
+            if (dx * dx + dy * dy > limit * limit) return false;
+        }
+        path = pts;
+        return true;
+    }
+
+    /** Nearest wanted tile inside the leash circle that is not blacklisted. Runs at most once per second. */
+    private static Point scanLeash(Ctx c) {
+        Level level = c.level;
+        int r = Config.autoLeashTiles;
+        int cx = (int) Math.floor(startX / 32f), cy = (int) Math.floor(startY / 32f);
+        float px = c.me.x, py = c.me.y;
+        int bestX = 0, bestY = 0;
+        float bestSq = Float.MAX_VALUE;
+        for (int x = cx - r; x <= cx + r; x++) {
+            if (level.tileWidth > 0 && (x < 0 || x >= level.tileWidth)) continue;
+            for (int y = cy - r; y <= cy + r; y++) {
+                if (level.tileHeight > 0 && (y < 0 || y >= level.tileHeight)) continue;
+                if (!isWanted(level, x, y) || !inLeash(x, y)) continue;
+                float dx = x * 32 + 16 - px, dy = y * 32 + 16 - py;
+                float sq = dx * dx + dy * dy;
+                if (sq >= bestSq || badTiles.contains(key(x, y))) continue;
+                bestSq = sq;
+                bestX = x;
+                bestY = y;
+            }
+        }
+        return bestSq == Float.MAX_VALUE ? null : new Point(bestX, bestY);
+    }
+
+    /** Nearest dropped item inside the leash that the inventory can take; the player's own throw-aways are skipped. */
+    private static ItemPickupEntity nearestPickup(Ctx c) {
+        PlayerMob me = c.me;
+        ItemPickupEntity best = null;
+        float bestSq = Float.MAX_VALUE;
+        for (PickupEntity p : c.level.entityManager.pickups) {
+            if (!(p instanceof ItemPickupEntity) || p.removed()) continue;
+            ItemPickupEntity ip = (ItemPickupEntity) p;
+            if (ip.droppedByPlayer || ip.item == null || badPickups.contains(ip.getUniqueID())) continue;
+            if (!inLeash((int) Math.floor(ip.x / 32f), (int) Math.floor(ip.y / 32f))) continue;
+            float dx = ip.x - me.x, dy = ip.y - me.y;
+            float sq = dx * dx + dy * dy;
+            if (sq >= bestSq || sq < 48f * 48f) continue; // closer than that it is already being pulled in
+            if (me.getInv().canAddItem(ip.item, false, "itempickup") <= 0) continue;
+            best = ip;
+            bestSq = sq;
+        }
+        return best;
+    }
+
+    /** A drop lying right at the player's feet that the inventory cannot take. */
+    private static boolean inventoryFull(Ctx c) {
+        PlayerMob me = c.me;
+        for (PickupEntity p : c.level.entityManager.pickups) {
+            if (!(p instanceof ItemPickupEntity) || p.removed()) continue;
+            ItemPickupEntity ip = (ItemPickupEntity) p;
+            if (ip.droppedByPlayer || ip.item == null) continue;
+            float dx = ip.x - me.x, dy = ip.y - me.y;
+            if (dx * dx + dy * dy > 48f * 48f) continue;
+            if (me.getInv().canAddItem(ip.item, false, "itempickup") <= 0) return true;
+        }
+        return false;
+    }
+
+    private static final BiPredicate<Point, Point> SAME_TILE = new SameTile();
+
+    private static final class SameTile implements BiPredicate<Point, Point> {
+        @Override
+        public boolean test(Point a, Point b) {
+            return a != null && a.equals(b);
+        }
+    }
+}

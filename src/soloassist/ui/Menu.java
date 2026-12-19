@@ -1,0 +1,859 @@
+package soloassist.ui;
+
+import java.awt.Color;
+import java.awt.Rectangle;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import necesse.engine.Settings;
+import necesse.engine.gameLoop.tickManager.TickManager;
+import necesse.engine.input.InputEvent;
+import necesse.engine.input.InputID;
+import necesse.engine.localization.message.StaticMessage;
+import necesse.engine.window.GameWindow;
+import necesse.entity.mobs.PlayerMob;
+import necesse.gfx.forms.Form;
+import necesse.gfx.forms.FormSwitcher;
+import necesse.gfx.forms.MainGameFormManager;
+import necesse.gfx.forms.components.FormBreakLine;
+import necesse.gfx.forms.components.FormButton;
+import necesse.gfx.forms.components.FormCheckBox;
+import necesse.gfx.forms.components.FormContentBox;
+import necesse.gfx.forms.components.FormDropdownSelectionButton;
+import necesse.gfx.forms.components.FormInputSize;
+import necesse.gfx.forms.components.FormLabel;
+import necesse.gfx.forms.components.FormSlider;
+import necesse.gfx.forms.components.FormTextButton;
+import necesse.gfx.forms.components.FormTextButtonToggle;
+import necesse.gfx.forms.events.FormEventListener;
+import necesse.gfx.forms.events.FormGrabbedEvent;
+import necesse.gfx.forms.events.FormInputEvent;
+import necesse.gfx.forms.events.FormMoveEvent;
+import necesse.gfx.forms.events.FormValueEvent;
+import necesse.gfx.gameFont.FontOptions;
+import necesse.gfx.gameTooltips.GameTooltipManager;
+import necesse.gfx.gameTooltips.StringTooltips;
+import necesse.gfx.gameTooltips.TooltipLocation;
+import necesse.gfx.ui.ButtonColor;
+import soloassist.Automation;
+import soloassist.Config;
+import soloassist.Ctx;
+import soloassist.Hooks;
+import soloassist.Keys;
+import soloassist.auto.Autonomous;
+import soloassist.auto.InventoryAuto;
+
+/**
+ * The in-game settings window (a real game Form, opened with Config.keyMenu): one tab per feature group, every
+ * Config toggle and tuning value, and key rebinding. Client thread only.
+ */
+public final class Menu {
+    private static final int SLOT = 9;
+    private static MenuForm current;
+    private static volatile boolean open;
+
+    /** Tab shown the last time, kept across re-creations of the form. */
+    private static int lastTab;
+    /** A slider moved and the value is not on disk yet. */
+    private static boolean dirty;
+    private static long dirtyAt;
+    /**
+     * Mode to start once the mouse button that clicked "Iniciar" is up again: a held button is a stop condition
+     * of every autonomous mode, so starting inside the click would stop it at once.
+     */
+    private static int pendingStart;
+    private static long pendingUntil;
+
+    private Menu() {}
+
+    /** Every frame, from Hooks.frame: (re)creates the form after the game replaced its form manager. */
+    public static void frame(Ctx c) {
+        MenuForm f = current;
+        if (f != null && (f.isDisposed() || f.getManager() != c.game.formManager)) {
+            current = null;
+            open = false;
+            Keys.capturing = false;
+        }
+        if (current != null) open = !current.isHidden();
+        if (dirty && !open) flush();
+        if (pendingStart != 0) {
+            if (System.currentTimeMillis() > pendingUntil) {
+                pendingStart = 0;
+            } else if (!open && !Keys.userClicking()) {
+                int mode = pendingStart;
+                pendingStart = 0;
+                Autonomous.start(c, mode);
+            }
+        }
+    }
+
+    /** Hotkey: show / hide. */
+    public static void toggle(Ctx c) {
+        try {
+            MenuForm f = ensure(c);
+            if (f == null) return;
+            boolean show = f.isHidden();
+            f.setHidden(!show);
+            open = show;
+            if (show) { f.onOpened(); f.tryPutOnTop(); } else { Keys.capturing = false; flush(); }
+        } catch (Throwable t) { Hooks.report(SLOT, "menu", t); }
+    }
+
+    public static void close() {
+        MenuForm f = current;
+        if (f != null && !f.isDisposed()) f.setHidden(true);
+        open = false;
+        Keys.capturing = false;
+        flush();
+    }
+
+    /** True while the menu is on screen (autonomous modes stop, panels keep clear of it). */
+    public static boolean isOpen() {
+        return open;
+    }
+
+    /** Menu rectangle in HUD pixels, or null while closed. */
+    public static Rectangle bounds() {
+        MenuForm f = current;
+        if (!open || f == null || f.isDisposed() || f.isHidden()) return null;
+        return new Rectangle(f.getX() - 4, f.getY() - 4, f.getWidth() + 8, f.getHeight() + 8);
+    }
+
+    /** Unload: remove the form from the game for good. */
+    public static void dispose() {
+        MenuForm f = current;
+        current = null;
+        open = false;
+        Keys.capturing = false;
+        if (f != null && !f.isDisposed()) f.dispose();
+    }
+
+    public static void onLeftWorld() {
+        // Also runs on a respawn, where the form manager survives: hide instead of orphaning an open window.
+        MenuForm f = current;
+        if (f != null && !f.isDisposed()) f.setHidden(true);
+        open = false;
+        Keys.capturing = false;
+        pendingStart = 0;
+        flush();
+    }
+
+    private static void markDirty() {
+        dirty = true;
+        dirtyAt = System.currentTimeMillis();
+    }
+
+    private static void flush() {
+        if (!dirty) return;
+        dirty = false;
+        try {
+            Config.clampAll();
+            Config.save();
+        } catch (Throwable t) { Hooks.report(SLOT, "menu salvar", t); }
+    }
+
+    private static MenuForm ensure(Ctx c) {
+        MainGameFormManager fm = c.game.formManager;
+        if (fm == null || fm.isDisposed() || Settings.hideUI) return null;
+        MenuForm f = current;
+        if (f == null || f.isDisposed() || f.getManager() != fm) {
+            f = new MenuForm();
+            GameWindow w = c.window;
+            int x = Config.menuX, y = Config.menuY;
+            if (x < 0 || y < 0) { x = (w.getHudWidth() - MenuForm.W) / 2; y = (w.getHudHeight() - MenuForm.H) / 2; }
+            f.setPosition(clamp(x, w.getHudWidth() - MenuForm.W), clamp(y, w.getHudHeight() - MenuForm.H));
+            f.setHidden(true);
+            fm.addComponent(f);
+            current = f;
+        }
+        return f;
+    }
+
+    private static int clamp(int v, int max) { return Math.max(0, Math.min(v, Math.max(0, max))); }
+
+    private static Field field(String name) {
+        try {
+            return Config.class.getDeclaredField(name);
+        } catch (Throwable t) {
+            Hooks.report(SLOT, "menu campo " + name, t);
+            return null;
+        }
+    }
+
+    /** A checkbox bound to a boolean Config field. */
+    private static final class Bool {
+        Field f; FormCheckBox box; String tip; int page;
+    }
+
+    /** A slider bound to an int Config field, or to a float one shown as a percentage (value / 100). */
+    private static final class Num {
+        Field f; FormSlider s; boolean fraction; int panel = -1;
+
+        int read() throws IllegalAccessException {
+            return fraction ? Math.round(f.getFloat(null) * 100f) : f.getInt(null);
+        }
+    }
+
+    /** A dropdown bound to an int Config field; option i stands for the value base + i. */
+    private static final class Pick {
+        Field f; FormDropdownSelectionButton<Integer> dd; String[] names; int base; String tip; int page;
+    }
+
+    /** A plain button with a hover text. */
+    private static final class Tip {
+        FormButton b; String tip; int page;
+    }
+
+    /** Slider that prints its value with a unit (the stock percent mode shows the position inside the range). */
+    private static final class UnitSlider extends FormSlider {
+        private final String unit;
+
+        UnitSlider(String text, int x, int y, int value, int min, int max, int width, String unit) {
+            super(text, x, y, value, min, max, width);
+            this.unit = unit;
+        }
+
+        @Override
+        public String getValueText() {
+            return getValue() + unit;
+        }
+    }
+
+    /** The window itself. Public because the game's form code reaches it; build it only through Menu. */
+    public static final class MenuForm extends Form {
+        public static final int W = 560, H = 460, TITLE_H = 32;
+        private static final int TAB_Y = TITLE_H + 4, TOP = TAB_Y + 28, INNER = W - 40;
+        private static final int TIP_W = 320;
+        private static final String[] TABS = {"Geral", "Interface", "Combate", "Automacao", "Autonomo", "Atalhos"};
+
+        private final ArrayList<Bool> bools = new ArrayList<Bool>();
+        private final ArrayList<Num> nums = new ArrayList<Num>();
+        private final ArrayList<Pick> picks = new ArrayList<Pick>();
+        private final ArrayList<Tip> tips = new ArrayList<Tip>();
+        private final FormSwitcher pages;
+        private final FormContentBox[] boxes = new FormContentBox[TABS.length];
+        private final FormTextButtonToggle[] tabButtons = new FormTextButtonToggle[TABS.length];
+        private final FormTextButton[] keyButtons = new FormTextButton[Keys.BINDS.length];
+        private final FormLabel[] keyWarnings = new FormLabel[Keys.BINDS.length];
+        private final Color textColor = Settings.UI.activeTextColor;
+        private FormTextButton startButton;
+        private boolean startShownActive;
+        private Keys.Bind capture;
+        private int tab;
+
+        // layout cursor, only meaningful while the constructor runs
+        private FormContentBox pg;
+        private int pgIndex;
+        private int y;
+
+        MenuForm() {
+            super("soloassist_menu", W, H);
+            setDraggingBox(new Rectangle(0, 0, W - 32, TITLE_H));
+            onDragged(new FormEventListener<FormMoveEvent<Form>>() {
+                public void onEvent(FormMoveEvent<Form> e) {
+                    GameWindow w = necesse.engine.window.WindowManager.getWindow();
+                    if (w != null) {
+                        e.x = clamp(e.x, w.getHudWidth() - W);
+                        e.y = clamp(e.y, w.getHudHeight() - H);
+                    }
+                    Config.menuX = e.x;
+                    Config.menuY = e.y;
+                }
+            });
+            addComponent(new FormLabel("Solo Assist", new FontOptions(20).color(textColor), FormLabel.ALIGN_MID, W / 2, 6));
+            FormTextButton x = addComponent(new FormTextButton("X", W - 28, 4, 24, FormInputSize.SIZE_24, ButtonColor.RED));
+            x.onClicked(new FormEventListener<FormInputEvent<FormButton>>() {
+                public void onEvent(FormInputEvent<FormButton> e) { Menu.close(); Config.save(); }
+            });
+
+            pages = addComponent(new FormSwitcher());
+            int tabW = (W - 8 - (TABS.length - 1) * 2) / TABS.length;
+            for (int i = 0; i < TABS.length; i++) {
+                final int index = i;
+                boxes[i] = pages.addComponent(new FormContentBox(0, TOP, W, H - TOP - 6));
+                tabButtons[i] = addComponent(new FormTextButtonToggle(TABS[i], 4 + i * (tabW + 2), TAB_Y, tabW,
+                        FormInputSize.SIZE_20, ButtonColor.BASE));
+                tabButtons[i].onToggled(new FormEventListener<FormInputEvent<FormTextButtonToggle>>() {
+                    public void onEvent(FormInputEvent<FormTextButtonToggle> e) { selectTab(index); }
+                });
+            }
+            buildGeneral();
+            buildInterface();
+            buildCombat();
+            buildAutomation();
+            buildAutonomous();
+            buildKeys();
+            pg = null;
+            selectTab(lastTab);
+            refreshKeys();
+        }
+
+        // ------------------------------------------------------------------ pages
+
+        private void buildGeneral() {
+            page(0);
+            header("Recursos");
+            check("esp", "ESP (vida e nomes dos inimigos)", null);
+            check("radar", "Radar (minerios, baus e criaturas)", null);
+            check("panel", "Painel de informacoes", null);
+            check("aimAssist", "Aim assist", "So age enquanto a tecla de mirar esta segurada, com uma arma na mao.");
+            check("colony", "Alertas da colonia", null);
+            check("automation", "Automacao (chave geral)",
+                    "Liga ou desliga todas as automacoes de uma vez. As opcoes ficam na aba Automacao.");
+            gap(6);
+            button("Parar tudo", 160, ButtonColor.RED,
+                    "Desliga a chave geral da automacao, para o modo autonomo e solta qualquer tecla simulada.",
+                    new Runnable() {
+                        public void run() {
+                            Config.automation = false;
+                            Automation.stopAll(Ctx.current(), "parado pelo menu");
+                            Config.save();
+                        }
+                    });
+            gap(8);
+            header("Dicas");
+            hint("Os atalhos ficam na aba Atalhos. Clique em um deles e aperte a nova tecla.");
+            hint("Os paineis da tela podem ser arrastados com o mouse. Shift + roda do mouse sobre um painel muda o tamanho dele.");
+            hint("O zoom do jogo vem configurado no teclado numerico (+ e -). Sem esse teclado, troque as teclas de zoom "
+                    + "no menu de controles do proprio jogo.");
+            endPage();
+        }
+
+        private void buildInterface() {
+            page(1);
+            header("Paineis");
+            pick("panelStyle", "Fundo dos paineis", new String[] {"Jogo", "Escuro", "Sem fundo"}, Config.STYLE_GAME, null);
+            slider("panelOpacity", "Opacidade do fundo", 30, 100, "%");
+            check("watermark", "Marca d'agua no canto da tela", "Mostra que o Solo Assist esta carregado. Some no panico e ao descarregar.");
+            check("panelsLocked", "Travar paineis",
+                    "Travados, os paineis nao podem ser arrastados e os cliques passam por eles.");
+            panelScale("infoScale", "Tamanho do painel de informacoes", 200, Panels.INFO);
+            panelScale("radarScale", "Tamanho do radar", 250, Panels.RADAR);
+            panelScale("colonyScale", "Tamanho dos alertas da colonia", 200, Panels.COLONY);
+            panelScale("statusScale", "Tamanho do indicador do modo autonomo", 200, Panels.STATUS);
+            button("Restaurar posicoes", 200, ButtonColor.BASE,
+                    "Devolve todos os paineis ao lugar e ao tamanho originais.",
+                    new Runnable() {
+                        public void run() {
+                            Panels.resetAll();
+                            Config.save();
+                        }
+                    });
+
+            header("Painel de informacoes");
+            check("infoWorld", "Hora, dia, coordenadas e bioma", null);
+            check("infoDps", "Dano por segundo", null);
+            check("infoDamageTaken", "Dano recebido e quem te acertou", "DPS que voce esta levando e a ultima fonte de dano.");
+            check("infoTarget", "Alvo (criatura sob o cursor ou a ultima atingida)", null);
+            check("infoBuffs", "Efeitos ativos", null);
+            check("infoHunger", "Fome", null);
+            check("infoKeys", "Linha de recursos ligados e seus atalhos", null);
+            slider("infoMaxBuffs", "Maximo de efeitos listados", 0, 30, "");
+
+            header("ESP");
+            pick("espDetail", "Nivel de detalhe", new String[] {"Minimo", "Normal", "Completo"}, Config.ESP_MINIMAL,
+                    "Minimo: so uma barra de vida fina. Normal: cantos em volta de cada inimigo. Completo: caixas e todos os nomes.");
+            slider("espLabels", "Nomes mostrados (os mais proximos)", 0, 30, "");
+            slider("espRange", "Alcance", 200, 4000, " px");
+            check("espTracers", "Linhas ate os inimigos", null);
+            check("espPickups", "Nomes dos itens no chao", null);
+            check("espProjectiles", "Marcar projeteis vindo na sua direcao", null);
+            check("espEdgeArrows", "Setas na borda para projeteis fora da tela",
+                    "Aponta, na borda da tela, de onde vem um projetil inimigo que esta vindo na sua direcao.");
+            check("espGroundAreas", "Contorno das areas de ataque no chao",
+                    "Desenha a area que ataques de inimigos e chefes (ondas, tremores) vao atingir, quando o jogo usa esse tipo de evento.");
+            check("espBossAlways", "Chefes sempre visiveis", "Chefes ignoram o limite de alcance.");
+
+            header("Radar");
+            check("radarOnMinimap", "Desenhar no minimapa do jogo (em vez do painel)", "Os pontos aparecem direto no minimapa original. Desligue para usar o painel separado.");
+            slider("radarRangeTiles", "Alcance", 10, 80, " blocos");
+            slider("radarSize", "Tamanho base", 100, 400, " px");
+            check("radarOres", "Minerios", null);
+            check("radarChests", "Baus", null);
+            check("radarMobs", "Criaturas", null);
+            check("radarLegend", "Legenda embaixo do radar", null);
+            endPage();
+        }
+
+        private void buildCombat() {
+            page(2);
+            header("Mira");
+            check("aimAssist", "Aim assist",
+                    "Segurando a tecla de mirar com uma arma na mao, o ataque vai para o inimigo mais proximo do cursor.");
+            slider("aimRadius", "Raio em volta do cursor", 20, 400, " px");
+            check("aimLead", "Antecipar o movimento do alvo", "Mira um pouco a frente de alvos que estao andando.");
+            check("aimRing", "Mostrar o circulo em volta do cursor", "Desligado, sobra so a marca sobre o alvo.");
+            header("Alvo");
+            pick("aimPriority", "Prioridade de alvo",
+                    new String[] {"Mais perto do cursor", "Mais perto de voce", "Menor vida", "Chefe primeiro", "Quem te acertou por ultimo"},
+                    0, "Escolhe entre os inimigos perto do cursor. 'Quem te acertou' cai para 'Mais perto do cursor' se ninguem "
+                    + "te acertou nos ultimos 5 s.");
+            slider("aimStrength", "Forca da mira", 0, 100, "%");
+            check("summonFocus", "Invocacoes focam o alvo travado",
+                    "Com um alvo travado, suas invocacoes atacam o mesmo alvo, como ao clicar com a arma de invocacao.");
+            hint("Travar alvo e trocar de alvo: teclas (padrao , e .) na aba Atalhos.");
+            header("Ataque");
+            check("aimAutoAttack", "Atacar sozinho enquanto a tecla de mirar esta segurada",
+                    "Precisa do aim assist e da chave geral da automacao ligados.");
+            check("autoBestWeapon", "Trocar para a melhor arma da barra antes de atacar",
+                    "Vale para o ataque automatico e para o modo Vigia. A tecla 'Trocar para a melhor arma' funciona sempre.");
+            endPage();
+        }
+
+        private void buildAutomation() {
+            page(3);
+            check("automation", "Automacao ligada (chave geral)",
+                    "Tudo nesta aba e na aba Autonomo so funciona com esta chave ligada. Os botoes Guardar e Organizar funcionam sempre.");
+            header("Pocoes e comida");
+            check("autoPotion", "Beber pocao de vida", null);
+            percent("potionHealth", "Vida abaixo de", 5, 90);
+            check("autoEat", "Comer quando a fome estiver baixa", null);
+            percent("eatHunger", "Fome em ou abaixo de", 0, 90);
+            check("autoMana", "Beber pocao de mana", null);
+            percent("manaThreshold", "Mana abaixo de", 5, 90);
+            check("autoBuffPotions", "Beber pocoes de efeito em combate",
+                    "Usa a acao do jogo que bebe TODAS as pocoes de efeito do inventario de uma vez; nao da para escolher quais.");
+            check("buffBossOnly", "... so com um chefe por perto", null);
+            header("Defesa");
+            check("defEmergency", "Reacao de emergencia",
+                    "Com a vida abaixo do limite, usa tambem a habilidade do conjunto e/ou do acessorio (alem da pocao). "
+                            + "O jogo nao diz se a habilidade e defensiva: use so se a sua for.");
+            percent("defEmergencyHealth", "Vida abaixo de", 5, 80);
+            check("defUseSet", "... habilidade do conjunto de armadura", "So habilidades instantaneas. Ignora as que ficam ativas ate serem soltas.");
+            check("defUseTrinket", "... habilidade do acessorio", "So habilidades instantaneas.");
+            check("defResummon", "Invocar de novo ajudantes que sumiram",
+                    "Fora de combate, com um item de invocacao na barra e menos invocacoes que o maximo, usa o item de novo.");
+            header("Inventario");
+            check("autoStackChest", "Guardar itens repetidos ao abrir um bau",
+                    "So nos baus de um assentamento. Itens da barra de atalhos tambem sao guardados; trave o slot para manter.");
+            check("autoLootChest", "Pegar tudo ao abrir um bau",
+                    "So em baus fora de assentamentos. Baus seus numa base sem bandeira de assentamento TAMBEM sao esvaziados.");
+            check("autoSortOnClose", "Organizar a mochila ao fechar um bau", null);
+            int rowY = y;
+            buttonAt(8, rowY, "Guardar nos baus", 180, ButtonColor.BASE,
+                    "Guarda nos baus proximos os itens que eles ja tem. Funciona mesmo com a automacao desligada.",
+                    new Runnable() {
+                        public void run() {
+                            Ctx c = Ctx.current();
+                            if (c != null) InventoryAuto.quickStackNearby(c, true);
+                        }
+                    });
+            buttonAt(196, rowY, "Organizar", 140, ButtonColor.BASE,
+                    "Organiza a mochila. Funciona mesmo com a automacao desligada.",
+                    new Runnable() {
+                        public void run() {
+                            Ctx c = Ctx.current();
+                            if (c != null) InventoryAuto.sortInventory(c, true);
+                        }
+                    });
+            y = rowY + 30;
+            header("Pesca e coleta");
+            check("autoReel", "Puxar a linha quando o peixe fisgar", null);
+            check("autoRecast", "Lancar a linha de novo depois de cada peixe", "Enquanto a vara estiver na mao.");
+            check("fishNeedBait", "Nao lancar sem isca", null);
+            check("gatherHold", "Coletar segurando a tecla de coleta",
+                    "Com uma ferramenta na mao, continua batendo no bloco apontado enquanto a tecla esta segurada.");
+            check("gatherPin", "Manter o primeiro alvo ate quebrar", "Mesmo que o cursor saia de cima dele.");
+            endPage();
+        }
+
+        private void buildAutonomous() {
+            page(4);
+            hint("Um modo autonomo joga sozinho ate voce mexer: qualquer tecla de movimento, clique do mouse, menu aberto, "
+                    + "vida baixa ou troca de mapa para o modo na hora. Precisa da chave geral da automacao ligada.");
+            gap(4);
+            String[] modes = new String[Config.MODE_ROAM - Config.MODE_GUARD + 1];
+            for (int m = Config.MODE_GUARD; m <= Config.MODE_ROAM; m++) {
+                modes[m - Config.MODE_GUARD] = Autonomous.modeName(m) + (m == Config.MODE_ROAM ? " (experimental)" : "");
+            }
+            pick("autoMode", "Modo", modes, Config.MODE_GUARD,
+                    "Vigia: parado, ataca inimigos ao alcance. Pesca: lanca e puxa a linha. Coleta parada: minerios e "
+                            + "arvores ao alcance. Coleta andando: anda ate eles dentro do raio (experimental, pode travar).");
+            startShownActive = Autonomous.isActive();
+            startButton = buttonAt(8, y, startLabel(startShownActive), 200, ButtonColor.GREEN,
+                    "Iniciar fecha este menu, porque um menu aberto para qualquer modo autonomo.",
+                    new Runnable() {
+                        public void run() { startOrStop(); }
+                    });
+            y += 32;
+            header("Paradas de seguranca");
+            percent("autoStopHealth", "Parar com a vida abaixo de", 10, 90);
+            check("autoStopHostile", "Parar quando um inimigo chegar perto", "Nao vale para o modo Vigia.");
+            slider("autoHostileTiles", "Distancia do inimigo", 2, 30, " blocos");
+            check("autoEvade", "Auto-esquiva de projeteis inimigos",
+                    "Da um passo para o lado quando um projetil inimigo vai te acertar. Seu proprio movimento tem prioridade.");
+            header("Vigia");
+            slider("guardRange", "Alcance (0 = alcance da arma)", 0, 1200, " px");
+            check("guardMove", "Vigia ativo: andar ate inimigos / manter distancia",
+                    "Corpo a corpo persegue; arma a distancia recua se chegarem perto. Volta ao ponto inicial. Usa o raio de Coleta.");
+            slider("guardChaseTiles", "Distancia para notar inimigos", 3, 25, " blocos");
+            check("guardRetreat", "Vigia ativo com arma a distancia: recuar de inimigos proximos",
+                    "Da passos para longe do alvo, sem sair do raio de Coleta e sem andar para dentro de parede.");
+            slider("guardRetreatTiles", "Recuar abaixo de", 2, 12, " blocos");
+            header("Coleta");
+            check("autoOres", "Minerios", null);
+            check("autoTrees", "Arvores", null);
+            check("autoPickups", "Itens no chao (so andando)", null);
+            check("autoSwapTool", "Trocar para picareta ou machado conforme o alvo", null);
+            slider("autoLeashTiles", "Raio maximo andando", 3, 40, " blocos");
+            endPage();
+        }
+
+        private void buildKeys() {
+            page(5);
+            hint("Clique no botao e aperte a nova tecla (ou um botao do mouse que nao seja o esquerdo). Esc deixa sem atalho. "
+                    + "Clique esquerdo cancela.");
+            gap(4);
+            for (int i = 0; i < Keys.BINDS.length; i++) {
+                final Keys.Bind b = Keys.BINDS[i];
+                pg.addComponent(new FormLabel(b.label, new FontOptions(16).color(textColor), FormLabel.ALIGN_LEFT, 8, y + 4));
+                FormTextButton btn = pg.addComponent(new FormTextButton("-", 300, y, 150, FormInputSize.SIZE_24, ButtonColor.BASE));
+                btn.onClicked(new FormEventListener<FormInputEvent<FormButton>>() {
+                    public void onEvent(FormInputEvent<FormButton> e) { beginCapture(b); }
+                });
+                keyButtons[i] = btn;
+                keyWarnings[i] = pg.addComponent(new FormLabel("", new FontOptions(12).color(Settings.UI.errorTextColor),
+                        FormLabel.ALIGN_LEFT, 16, y + 26));
+                y += 42;
+            }
+            hint("Mirar e Coletar podem usar a mesma tecla: com uma arma na mao ela mira, com uma ferramenta ela coleta.");
+            endPage();
+        }
+
+        // ------------------------------------------------------------------ layout helpers
+
+        private void page(int index) {
+            pgIndex = index;
+            pg = boxes[index];
+            y = 8;
+        }
+
+        private void endPage() {
+            pg.setContentBox(new Rectangle(0, 0, W - 16, y + 8));
+        }
+
+        private void gap(int px) { y += px; }
+
+        private void header(String text) {
+            y += 6;
+            pg.addComponent(new FormLabel(text, new FontOptions(20).color(textColor), FormLabel.ALIGN_LEFT, 8, y));
+            y += 24;
+            pg.addComponent(new FormBreakLine(FormBreakLine.ALIGN_BEGINNING, 8, y, INNER, true));
+            y += 6;
+        }
+
+        private void hint(String text) {
+            FormLabel l = pg.addComponent(new FormLabel(text, new FontOptions(12).color(textColor), FormLabel.ALIGN_LEFT,
+                    8, y, INNER));
+            y += Math.max(14, l.getHeight()) + 4;
+        }
+
+        private void check(String fieldName, String label, String tip) {
+            final Field f = field(fieldName);
+            if (f == null) return;
+            final Bool b = new Bool();
+            b.f = f;
+            b.tip = tip;
+            b.page = pgIndex;
+            b.box = pg.addComponent(new FormCheckBox(label, 8, y, INNER, Config.getBool(fieldName)));
+            b.box.onClicked(new FormEventListener<FormInputEvent<FormCheckBox>>() {
+                public void onEvent(FormInputEvent<FormCheckBox> e) {
+                    try {
+                        boolean on = e.from.checked;
+                        f.setBoolean(null, on);
+                        if (f.getName().equals("automation") && !on) {
+                            Automation.stopAll(Ctx.current(), "automacao desligada");
+                        }
+                        Config.save();
+                    } catch (Throwable t) { Hooks.report(SLOT, "menu opcao", t); }
+                }
+            });
+            bools.add(b);
+            y += Math.max(18, b.box.getBoundingBox().height) + 4;
+        }
+
+        private void slider(String fieldName, String label, int min, int max, String unit) {
+            addSlider(fieldName, label, min, max, unit, false, -1);
+        }
+
+        private void percent(String fieldName, String label, int min, int max) {
+            addSlider(fieldName, label, min, max, "%", true, -1);
+        }
+
+        private void panelScale(String fieldName, String label, int max, int panel) {
+            addSlider(fieldName, label, 60, max, "%", false, panel);
+        }
+
+        private void addSlider(String fieldName, String label, int min, int max, String unit, boolean fraction, int panel) {
+            Field f = field(fieldName);
+            if (f == null) return;
+            final Num n = new Num();
+            n.f = f;
+            n.fraction = fraction;
+            n.panel = panel;
+            int start = min;
+            try { start = Math.max(min, Math.min(max, n.read())); } catch (Throwable t) { Hooks.report(SLOT, "menu valor", t); }
+            n.s = pg.addComponent(new UnitSlider(label, 8, y, start, min, max, INNER, unit));
+            n.s.allowScroll = false; // the wheel scrolls the page instead of changing values by accident
+            n.s.onChanged(new FormEventListener<FormInputEvent<FormSlider>>() {
+                public void onEvent(FormInputEvent<FormSlider> e) { write(n); }
+            });
+            n.s.onGrab(new FormEventListener<FormGrabbedEvent<FormSlider>>() {
+                public void onEvent(FormGrabbedEvent<FormSlider> e) {
+                    if (!e.grabbed) { write(n); flush(); }
+                }
+            });
+            nums.add(n);
+            y += n.s.getTotalHeight() + 6;
+        }
+
+        private void write(Num n) {
+            try {
+                int v = n.s.getValue();
+                if (v == n.read()) return;
+                if (n.panel >= 0) Panels.setScale(n.panel, v);
+                else if (n.fraction) n.f.setFloat(null, v / 100f);
+                else n.f.setInt(null, v);
+                markDirty();
+            } catch (Throwable t) { Hooks.report(SLOT, "menu valor", t); }
+        }
+
+        private void pick(String fieldName, String label, String[] names, int base, String tip) {
+            final Field f = field(fieldName);
+            if (f == null) return;
+            pg.addComponent(new FormLabel(label, new FontOptions(16).color(textColor), FormLabel.ALIGN_LEFT, 8, y + 4));
+            Pick p = new Pick();
+            p.f = f;
+            p.names = names;
+            p.base = base;
+            p.tip = tip;
+            p.page = pgIndex;
+            p.dd = pg.addComponent(new FormDropdownSelectionButton<Integer>(220, y, FormInputSize.SIZE_24, ButtonColor.BASE, 260));
+            for (int i = 0; i < names.length; i++) p.dd.options.add(Integer.valueOf(base + i), new StaticMessage(names[i]));
+            int v = Math.max(base, Math.min(base + names.length - 1, Config.getInt(fieldName)));
+            p.dd.setSelected(Integer.valueOf(v), new StaticMessage(names[v - base]));
+            p.dd.onSelected(new FormEventListener<FormValueEvent<FormDropdownSelectionButton<?>, Integer>>() {
+                public void onEvent(FormValueEvent<FormDropdownSelectionButton<?>, Integer> e) {
+                    try {
+                        if (e.value == null) return;
+                        f.setInt(null, e.value.intValue());
+                        Config.clampAll();
+                        Config.save();
+                    } catch (Throwable t) { Hooks.report(SLOT, "menu lista", t); }
+                }
+            });
+            picks.add(p);
+            y += 30;
+        }
+
+        private void button(String text, int width, ButtonColor color, String tip, Runnable action) {
+            buttonAt(8, y, text, width, color, tip, action);
+            y += 30;
+        }
+
+        private FormTextButton buttonAt(int x, int by, String text, int width, ButtonColor color, String tip,
+                final Runnable action) {
+            FormTextButton b = pg.addComponent(new FormTextButton(text, x, by, width, FormInputSize.SIZE_24, color));
+            b.onClicked(new FormEventListener<FormInputEvent<FormButton>>() {
+                public void onEvent(FormInputEvent<FormButton> e) {
+                    try { action.run(); } catch (Throwable t) { Hooks.report(SLOT, "menu botao", t); }
+                }
+            });
+            if (tip != null) {
+                Tip t = new Tip();
+                t.b = b;
+                t.tip = tip;
+                t.page = pgIndex;
+                tips.add(t);
+            }
+            return b;
+        }
+
+        // ------------------------------------------------------------------ behaviour
+
+        private void selectTab(int index) {
+            if (index < 0 || index >= TABS.length) index = 0;
+            if (capture != null && index != tab) endCapture();
+            tab = index;
+            lastTab = index;
+            pages.makeCurrent(boxes[index]);
+            for (int i = 0; i < TABS.length; i++) tabButtons[i].setToggled(i == index);
+        }
+
+        private static String startLabel(boolean active) {
+            return active ? "Parar modo autonomo" : "Iniciar modo autonomo";
+        }
+
+        private void startOrStop() {
+            Ctx c = Ctx.current();
+            if (c == null) return;
+            if (Autonomous.isActive()) {
+                Autonomous.stop(c, "parado pelo menu");
+                return;
+            }
+            if (!Config.automation) {
+                Hooks.chat(c, "Ligue a automacao (chave geral) antes de iniciar um modo autonomo.");
+                return;
+            }
+            pendingStart = Config.autoMode;
+            pendingUntil = System.currentTimeMillis() + 3000;
+            Menu.close();
+            Config.save();
+        }
+
+        private void beginCapture(Keys.Bind b) {
+            capture = b;
+            Keys.capturing = true;
+            refreshKeys();
+        }
+
+        private void endCapture() {
+            capture = null;
+            Keys.capturing = false;
+            refreshKeys();
+        }
+
+        private void refreshKeys() {
+            for (int i = 0; i < Keys.BINDS.length; i++) {
+                Keys.Bind b = Keys.BINDS[i];
+                if (keyButtons[i] == null) continue;
+                keyButtons[i].setText(b == capture ? "..." : b.keyName());
+                String warn = "";
+                int key = b.key();
+                if (b != capture && key != -1) {
+                    String vanilla = Keys.vanillaConflict(key);
+                    if (Config.isNumpad(key)) warn = "Tecla do teclado numerico.";
+                    else if (vanilla != null) warn = "O jogo tambem usa esta tecla: " + vanilla;
+                }
+                keyWarnings[i].setText(warn);
+            }
+        }
+
+        /** Copies Config into the controls; cheap enough to run every frame (cached Field reads, no allocation). */
+        private void sync() {
+            for (int i = 0; i < bools.size(); i++) {
+                Bool b = bools.get(i);
+                try {
+                    boolean v = b.f.getBoolean(null);
+                    if (b.box.checked != v) b.box.checked = v;
+                } catch (Throwable t) { Hooks.report(SLOT, "menu sync", t); }
+            }
+            for (int i = 0; i < nums.size(); i++) {
+                Num n = nums.get(i);
+                try {
+                    if (n.s.isGrabbed()) continue;
+                    int v = n.read();
+                    if (n.s.getValue() != v) n.s.setValue(v);
+                } catch (Throwable t) { Hooks.report(SLOT, "menu sync", t); }
+            }
+            for (int i = 0; i < picks.size(); i++) {
+                Pick p = picks.get(i);
+                try {
+                    int v = p.f.getInt(null);
+                    Integer sel = p.dd.getSelected();
+                    if ((sel == null || sel.intValue() != v) && v >= p.base && v < p.base + p.names.length) {
+                        p.dd.setSelected(Integer.valueOf(v), new StaticMessage(p.names[v - p.base]));
+                    }
+                } catch (Throwable t) { Hooks.report(SLOT, "menu sync", t); }
+            }
+            boolean active = Autonomous.isActive();
+            if (startButton != null && active != startShownActive) {
+                startShownActive = active;
+                startButton.setText(startLabel(active));
+            }
+        }
+
+        private void tooltips() {
+            String tip = null;
+            for (int i = 0; tip == null && i < bools.size(); i++) {
+                Bool b = bools.get(i);
+                if (b.tip != null && b.page == tab && b.box.isHovering()) tip = b.tip;
+            }
+            for (int i = 0; tip == null && i < picks.size(); i++) {
+                Pick p = picks.get(i);
+                if (p.tip != null && p.page == tab && p.dd.isHovering()) tip = p.tip;
+            }
+            for (int i = 0; tip == null && i < tips.size(); i++) {
+                Tip t = tips.get(i);
+                if (t.page == tab && t.b.isHovering()) tip = t.tip;
+            }
+            if (tip != null) GameTooltipManager.addTooltip(new StringTooltips(tip, TIP_W), TooltipLocation.FORM_FOCUS);
+        }
+
+        /** Called each time the menu is shown: refresh every control from Config. */
+        void onOpened() {
+            capture = null;
+            Keys.capturing = false;
+            sync();
+            refreshKeys();
+        }
+
+        @Override
+        public void draw(TickManager tickManager, PlayerMob perspective, Rectangle renderBox) {
+            try {
+                // something else (close, world exit) ended the capture
+                if (capture != null && !Keys.capturing) { capture = null; refreshKeys(); }
+                sync();
+                if (dirty && System.currentTimeMillis() - dirtyAt > 700) {
+                    boolean grabbed = false;
+                    for (int i = 0; !grabbed && i < nums.size(); i++) grabbed = nums.get(i).s.isGrabbed();
+                    if (!grabbed) flush();
+                }
+            } catch (Throwable t) { Hooks.report(SLOT, "menu draw", t); }
+            super.draw(tickManager, perspective, renderBox);
+            try {
+                tooltips();
+            } catch (Throwable t) { Hooks.report(SLOT, "menu dica", t); }
+        }
+
+        @Override
+        public void handleInputEvent(InputEvent event, TickManager tickManager, PlayerMob perspective) {
+            try {
+                // Esc must be consumed here: form input runs before the game's own Esc chain (pause menu).
+                if (!isHidden() && !Keys.capturing && event.state && event.getID() == InputID.KEY_ESCAPE) {
+                    event.use();
+                    Menu.close();
+                    Config.save();
+                    return;
+                }
+                if (!isHidden() && Keys.capturing && capture != null) {
+                    int id = event.getID();
+                    if (event.isKeyboardEvent()) {
+                        // bind on release, like the vanilla controls menu: the key is up again when hotkeys resume
+                        if (!event.state) finishCapture(id);
+                        event.use();
+                        return;
+                    }
+                    if (event.isCharacterEvent()) {
+                        event.use();
+                        return;
+                    }
+                    if (event.isMouseClickEvent()) {
+                        if (id == InputID.LEFT_CLICK) {
+                            if (event.state) {
+                                endCapture();
+                                event.use();
+                                return;
+                            }
+                        } else {
+                            if (!event.state) finishCapture(id);
+                            event.use();
+                            return;
+                        }
+                    }
+                }
+            } catch (Throwable t) { Hooks.report(SLOT, "menu input", t); }
+            super.handleInputEvent(event, tickManager, perspective);
+        }
+
+        private void finishCapture(int key) {
+            Keys.Bind b = capture;
+            capture = null;
+            try {
+                if (b != null) Keys.rebind(b, key);
+            } finally {
+                Keys.capturing = false;
+                refreshKeys();
+            }
+        }
+    }
+}
