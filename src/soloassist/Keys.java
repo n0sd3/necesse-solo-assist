@@ -170,6 +170,11 @@ public final class Keys {
         return realDown(Control.MOUSE1) || realDown(Control.MOUSE2);
     }
 
+    /** The player is physically holding the left mouse button. */
+    public static boolean userLeftClick() {
+        return realDown(Control.MOUSE1);
+    }
+
     private static boolean realDown(Control c) {
         return c != null && held(c.getKey());
     }

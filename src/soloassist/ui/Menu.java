@@ -504,6 +504,9 @@ public final class Menu {
                     "Da passos para longe do alvo, sem sair do raio de Coleta e sem andar para dentro de parede.");
             slider("guardRetreatTiles", "Recuar abaixo de", 2, 12, " blocos");
             header("Protecao");
+            pick("protectWho", "Quem proteger", new String[] {"Clicar em um aliado ou criatura", "Jogador mais proximo"}, Config.PROTECT_CLICK,
+                    "Clicar: ao iniciar, clique em quem proteger (aliado, morador, animal, invocacao, outro jogador). "
+                            + "Um anel amarelo mostra o que esta sob o cursor e um verde marca o protegido.");
             slider("protectFollowTiles", "Distancia que mantem do jogador", 2, 15, " blocos");
             slider("protectRangeTiles", "Ataca inimigos a ate", 4, 25, " blocos do jogador");
             header("Coleta");

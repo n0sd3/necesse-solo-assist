@@ -88,6 +88,7 @@ public final class Hooks {
         try { if (Config.esp) Esp.drawWorld(c); } catch (Throwable t) { report(5, "esp", t); }
         // independent of the ESP toggle; AimAssist gates itself on Config.aimAssist + the hold key
         try { AimAssist.drawWorld(c); } catch (Throwable t) { report(8, "aim overlay", t); }
+        try { Autonomous.drawWorld(c); } catch (Throwable t) { report(19, "marca da protecao", t); }
     }
 
     /** After the HUD and forms are drawn; HUD coordinates. */

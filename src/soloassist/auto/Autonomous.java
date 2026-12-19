@@ -98,6 +98,8 @@ public final class Autonomous {
         status = "";
         notice = null;
         active = mode;
+        protectChoose = mode == Config.MODE_PROTECT && Config.protectWho == Config.PROTECT_CLICK;
+        if (protectChoose) Hooks.chat(c, "Protecao: clique em um aliado ou criatura para proteger.");
         Hooks.chat(c, "Modo autonomo " + modeName(mode) + " iniciado. " + Keys.BINDS[Keys.AUTONOMOUS].keyName()
                 + " ou qualquer movimento para parar.");
         return true;
@@ -134,7 +136,8 @@ public final class Autonomous {
         else if (Act.inMenu(c)) why = "menu aberto";
         else if (Settings.hideUI) why = "interface escondida (o indicador nao apareceria)";
         else if (ticksActive > GRACE_TICKS && Keys.userMoving()) why = "voce se moveu";
-        else if (ticksActive > GRACE_TICKS && Keys.userClicking()) why = "voce clicou";
+        else if (ticksActive > GRACE_TICKS && ticksActive > clickGrace && Keys.userClicking()
+                && !(mode == Config.MODE_PROTECT && protectChoose)) why = "voce clicou";
         else if (me.getHealthPercent() < Config.autoStopHealth) why = "vida baixa";
         else if (mode != Config.MODE_GUARD && mode != Config.MODE_PROTECT && Config.autoStopHostile
                 && Act.nearestHostile(me, Config.autoHostileTiles * 32, false) != null) why = "inimigo por perto";
@@ -230,6 +233,10 @@ public final class Autonomous {
         guardChaseTicks = 0;
         protectId = -1;
         protectPickTick = 0;
+        protectRef = null;
+        protectChoose = false;
+        prevClick = false;
+        clickGrace = 0;
         badMobs.clear();
         guardScanTick = guardEngageTick = 0;
         gPath = null;
@@ -333,7 +340,7 @@ public final class Autonomous {
     private static int guardChaseTicks;
 
     /** Vigia ativo: chase melee targets, kite ranged ones, walk back to the start point when idle. */
-    private static String stepGuardMobile(Ctx c, PlayerMob protectee) {
+    private static String stepGuardMobile(Ctx c, Mob protectee) {
         PlayerMob me = c.me;
         if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento";
         if (ticksActive % 200 == 0) badMobs.clear();
@@ -414,12 +421,25 @@ public final class Autonomous {
         return dx * dx + dy * dy <= anchorLeash * anchorLeash;
     }
 
-    /** Protecao: follows the nearest other player and fights what comes near them, like the active guard. */
+    // Protecao: who is protected. protectRef is set by a click (Config.protectWho == PROTECT_CLICK), else the nearest player.
+    private static Mob protectRef;
+    private static boolean protectChoose, prevClick;
+    private static int clickGrace;
+    private static final int CHOOSE_TIMEOUT_TICKS = 600; // 30 s to click somebody
+
+    /** Protecao: follows who was clicked (or the nearest other player) and fights what comes near them, like the active guard. */
     private static String stepProtect(Ctx c) {
+        if (protectChoose) return chooseProtectee(c);
         String gate = weaponGate(c);
         if (gate != null) return gate == WAIT ? null : gate;
         if (c.client.hasStrictServerAuthority()) return "o servidor controla o movimento";
-        PlayerMob p = protectee(c);
+        Mob p;
+        if (Config.protectWho == Config.PROTECT_CLICK) {
+            p = protectRef;
+            if (p == null || p.removed() || p.getLevel() != c.level) return "o protegido sumiu";
+        } else {
+            p = protectee(c);
+        }
         if (p == null) {
             guardTarget = null;
             dropAttackInput();
@@ -431,6 +451,61 @@ public final class Autonomous {
         anchorY = p.y;
         anchorLeash = (Config.protectRangeTiles + 3) * 32f;
         return stepGuardMobile(c, p);
+    }
+
+    /** Waits for a left click on an ally or creature. The click is only read; the game still handles it as usual. */
+    private static String chooseProtectee(Ctx c) {
+        InputFake.move(A, 0, 0);
+        setStatus("clique em um aliado ou criatura");
+        boolean click = Keys.userLeftClick();
+        boolean edge = click && !prevClick;
+        prevClick = click;
+        if (edge) {
+            Mob m = mobUnderCursor(c);
+            if (m != null) {
+                protectRef = m;
+                protectChoose = false;
+                clickGrace = ticksActive + 10; // the same press must not stop the mode afterwards
+                Hooks.chat(c, "Protecao: protegendo " + m.getDisplayName() + ".");
+                return null;
+            }
+        }
+        return ticksActive > CHOOSE_TIMEOUT_TICKS ? "ninguem escolhido" : null;
+    }
+
+    /** The mob (any creature or other player, never hostile ones or yourself) whose select box is under the cursor. */
+    private static Mob mobUnderCursor(Ctx c) {
+        int mx = c.camera.getMouseLevelPosX(), my = c.camera.getMouseLevelPosY();
+        Mob best = null;
+        float bestSq = Float.MAX_VALUE;
+        PlayerMob me = c.me;
+        java.util.ArrayList<Mob> all = new java.util.ArrayList<Mob>();
+        for (Mob m : c.level.entityManager.mobs) all.add(m);
+        for (java.util.Iterator<necesse.engine.network.client.ClientClient> it = c.client.streamClients().iterator(); it.hasNext();) {
+            necesse.engine.network.client.ClientClient cc = it.next();
+            if (cc != null && cc.playerMob != null) all.add(cc.playerMob);
+        }
+        for (Mob m : all) {
+            if (m == null || m == me || m == me.getMount() || m.removed() || !m.isVisible() || m.getLevel() != c.level) continue;
+            if (m.isHostile && m.getFollowingMob() != me) continue;
+            java.awt.Rectangle r = m.getSelectBox();
+            if (r == null || !r.contains(mx, my)) continue;
+            float dx = r.x + r.width / 2f - mx, dy = r.y + r.height / 2f - my, sq = dx * dx + dy * dy;
+            if (sq < bestSq) { bestSq = sq; best = m; }
+        }
+        return best;
+    }
+
+    /** World overlay, every frame: ring under the protected one (green) or under the candidate being hovered (yellow). */
+    public static void drawWorld(Ctx c) {
+        if (active != Config.MODE_PROTECT || c.camera == null) return;
+        Mob m = protectChoose ? mobUnderCursor(c) : protectRef;
+        if (m == null && !protectChoose && Config.protectWho == Config.PROTECT_NEAREST_PLAYER) m = protectee(c);
+        if (m == null || m.removed()) return;
+        int x = c.camera.getDrawX(m.x), y = c.camera.getDrawY(m.y);
+        Color col = protectChoose ? new Color(250, 220, 60, 220) : new Color(110, 220, 110, 220);
+        necesse.gfx.Renderer.drawCircle(x, y, 22, 20, col, false);
+        necesse.gfx.Renderer.drawCircle(x, y, 23, 20, col, false);
     }
 
     /** Nearest other player on this level; sticks with the current one unless another is clearly closer. */

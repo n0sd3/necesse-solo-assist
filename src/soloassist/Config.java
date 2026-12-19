@@ -125,6 +125,8 @@ public final class Config {
     public static volatile boolean guardRetreat = true;     // Vigia ativo + arma a distancia: recua de inimigos que chegam perto
     public static volatile int guardRetreatTiles = 5;       // ...distancia (blocos) abaixo da qual recua
     public static volatile boolean autoEvade = false;       // sidestep hostile projectiles
+    public static final int PROTECT_CLICK = 0, PROTECT_NEAREST_PLAYER = 1;
+    public static volatile int protectWho = PROTECT_CLICK;  // Protecao: quem proteger (clicar em alguem / jogador mais proximo)
     public static volatile int protectFollowTiles = 4;      // Protecao: distancia que mantem do jogador protegido
     public static volatile int protectRangeTiles = 10;      // Protecao: ataca inimigos a ate esta distancia do jogador protegido
     public static volatile boolean guardAutoWeapon = true;  // Vigia: escolhe arma de curto / medio / longo alcance conforme a distancia (usa toda a barra)
@@ -269,6 +271,7 @@ public final class Config {
         eatHunger = clamp(eatHunger, 0f, 0.9f);
         manaThreshold = clamp(manaThreshold, 0.05f, 0.9f);
         autoMode = clamp(autoMode, MODE_GUARD, MODE_PROTECT);
+        protectWho = clamp(protectWho, PROTECT_CLICK, PROTECT_NEAREST_PLAYER);
         protectFollowTiles = clamp(protectFollowTiles, 2, 15);
         protectRangeTiles = clamp(protectRangeTiles, 4, 25);
         autoStopHealth = clamp(autoStopHealth, 0.1f, 0.9f);
