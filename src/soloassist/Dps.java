@@ -67,7 +67,7 @@ public final class Dps {
             Level level = mob.getLevel();
             if (level == null || !level.isClient()) return;
             Client c = level.getClient();
-            if (c == null) return;
+            if (c == null || !c.isSingleplayer()) return;
             PlayerMob me = c.getPlayer();
             if (me == null) return;
             if (mob == me) { onPlayerHit(mob, e, attacker); return; }

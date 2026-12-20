@@ -36,6 +36,8 @@ import necesse.inventory.item.toolItem.projectileToolItem.throwToolItem.TileBomb
 import necesse.inventory.item.toolItem.spearToolItem.SpearToolItem;
 import necesse.inventory.item.toolItem.swordToolItem.SwordToolItem;
 import necesse.level.maps.Level;
+import soloassist.auto.FightTargets;
+import soloassist.util.FightMath;
 
 /**
  * Mild aim assist: while the hold key is down, an attack aimed near a hostile mob is redirected onto it.
@@ -52,8 +54,6 @@ public final class AimAssist {
     private static Mob lock;
     private static boolean lockLost;   // released by itself since tick() last looked
     private static int focusFor = -1;  // lock id the summons were last pointed at (-1: none), see syncFocus
-    private static final int PRIO_PLAYER = 1, PRIO_HEALTH = 2, PRIO_BOSS = 3, PRIO_LAST_HIT = 4; // Config.aimPriority
-    private static final long LAST_HIT_MAX_MILLIS = 5000L;
     private static final Color LOCK = new Color(255, 215, 0, 230);
 
     private static final int SLOT = 8;   // Hooks.report slot (7 belongs to Dps)
@@ -67,6 +67,14 @@ public final class AimAssist {
     private static int scanX, scanY, scanRadius;
     private static Level scanLevel;
     private static Mob scanResult;
+    private static int scanFov;
+
+    // smoothed aim point (only without silent aim), client thread only
+    private static int smoothId = -1;
+    private static float smoothX, smoothY;
+    private static long smoothAt;
+    private static final long SMOOTH_RESET_NANOS = 300000000L; // a pause this long starts again from the cursor
+    private static final int CONE_SEGMENTS = 24;
 
     private AimAssist() {}
 
@@ -130,7 +138,10 @@ public final class AimAssist {
             return;
         }
         int mx = c.camera.getMouseLevelPosX(), my = c.camera.getMouseLevelPosY();
-        Draw.circle(c.camera.getDrawX(mx), c.camera.getDrawY(my), Config.aimRadius, RING, false);
+        if (Config.aimRing) {
+            if (Config.aimFovMode == Config.FOV_ANGLE) drawCone(c, mx, my);
+            else Draw.circle(c.camera.getDrawX(mx), c.camera.getDrawY(my), Config.aimRadius, RING, false);
+        }
         Mob m = find(c.me, mx, my);
         if (m == null) return;
         Rectangle r = m.getSelectBox();
@@ -143,8 +154,28 @@ public final class AimAssist {
         Draw.line(x, y + g, x, y + s + 4, 2f, RETICLE);
     }
 
+    /** Angular FOV: two edges and an arc of Config.espRange around the player->cursor direction. No allocation. */
+    private static void drawCone(Ctx c, int mx, int my) {
+        PlayerMob me = c.me;
+        double base = Math.atan2(my - me.y, mx - me.x);
+        double half = Math.toRadians(Math.min(180, Config.aimFovDeg));
+        float rad = Config.espRange;
+        int ox = c.camera.getDrawX((int) me.x), oy = c.camera.getDrawY((int) me.y);
+        double a0 = base - half, step = 2 * half / CONE_SEGMENTS;
+        int px = ox + (int) Math.round(Math.cos(a0) * rad), py = oy + (int) Math.round(Math.sin(a0) * rad);
+        if (half < Math.PI) Draw.line(ox, oy, px, py, 1f, RING);
+        for (int i = 1; i <= CONE_SEGMENTS; i++) {
+            double a = a0 + step * i;
+            int qx = ox + (int) Math.round(Math.cos(a) * rad), qy = oy + (int) Math.round(Math.sin(a) * rad);
+            Draw.line(px, py, qx, qy, 1f, RING);
+            px = qx; py = qy;
+        }
+        if (half < Math.PI) Draw.line(ox, oy, px, py, 1f, RING);
+    }
+
     /** Client thread, whenever Ctx.current() stops being available (menu, level change, respawn). */
     public static void onLeftWorld() {
+        smoothId = -1;
         Lead.reset();
         Keys.resetAim();
         scanLevel = null;
@@ -222,6 +253,12 @@ public final class AimAssist {
     }
 
     /** Mob the assist would aim at right now: the lock, or the best candidate near the cursor. Client thread. */
+    /** The locked target while it is still valid (client thread), else null. */
+    public static Mob lockedMob() {
+        Ctx c = Ctx.current();
+        return c == null ? null : currentLock(c.me);
+    }
+
     public static Mob pick(PlayerMob player, int cx, int cy) {
         return find(player, cx, cy);
     }
@@ -332,7 +369,8 @@ public final class AimAssist {
         Level level = player.getLevel();
         if (level == null || !level.isClient()) return false;
         Client client = level.getClient();
-        return client != null && client.getPlayer() == player && !client.hasFocusForm();
+        // singleplayer only: these hooks are called by the game directly and do not go through Ctx.current()
+        return client != null && client.isSingleplayer() && client.getPlayer() == player && !client.hasFocusForm();
     }
 
     private static boolean isWeapon(InventoryItem inv) {
@@ -361,44 +399,43 @@ public final class AimAssist {
     }
 
     /**
-     * Hostile mob within Config.aimRadius of (cx, cy) with line of sight, ranked by Config.aimPriority, or null.
-     * The radius filter applies to every priority; the priority only chooses among what is near the cursor.
+     * Hostile mob inside the FOV with line of sight, ranked by Config.aimPriority (FightTargets.score), or null.
+     * FOV_RADIUS: within Config.aimRadius of (cx, cy). FOV_ANGLE: within Config.aimFovDeg of the player->cursor
+     * direction and Config.espRange of the player. The priority only chooses among what is inside the FOV.
      */
     private static Mob search(PlayerMob player, int cx, int cy) {
         Level level = player.getLevel();
         int radius = Config.aimRadius;
+        int fov = Config.aimFovMode == Config.FOV_ANGLE ? Config.aimFovDeg : -1;
         long now = System.nanoTime();
-        if (level == scanLevel && radius == scanRadius && now - scanAt < CACHE_NANOS
+        if (level == scanLevel && radius == scanRadius && fov == scanFov && now - scanAt < CACHE_NANOS
                 && Math.abs(cx - scanX) <= 2 && Math.abs(cy - scanY) <= 2) {
             Mob cached = scanResult;
             if (cached == null || !cached.removed()) return cached;
         }
         int prio = Config.aimPriority;
-        int lastHitter = prio == PRIO_LAST_HIT ? Dps.lastDamagerIfFresh(LAST_HIT_MAX_MILLIS) : -1;
         long radiusSq = (long) radius * radius;
+        double rangeSq = (double) Config.espRange * Config.espRange;
         Mob best = null;
-        double bestA = 0, bestB = 0;
+        double bestS = 0;
         for (Mob m : level.entityManager.mobs) {
             if (m == null || !m.isHostile || m == player || m.removed() || !m.isVisible()) continue;
             Rectangle r = m.getSelectBox();
             int sx = r.x + r.width / 2, sy = r.y + r.height / 2;
             long dx = sx - cx, dy = sy - cy;
             long sq = dx * dx + dy * dy;
-            if (sq > radiusSq) continue;
+            if (fov < 0) {
+                if (sq > radiusSq) continue;
+            } else {
+                if (distSq(player, m) > rangeSq) continue;
+                if (!FightMath.inCone(player.x, player.y, cx, cy, sx, sy, fov)) continue;
+            }
             if (!m.canBeTargeted(player, player.getNetworkClient())) continue;
             if (!soloassist.auto.Combat.clearShot(player, m)) continue;
-            // a = primary rank (lower wins), b = cursor distance as tie break
-            double a, b = sq;
-            switch (prio) {
-                case PRIO_PLAYER: a = distSq(player, m); break;
-                case PRIO_HEALTH: a = m.getHealth(); break;
-                case PRIO_BOSS: a = m.isBoss() ? 0 : 1; break;
-                case PRIO_LAST_HIT: a = m.getUniqueID() == lastHitter ? 0 : 1; break;
-                default: a = sq; b = 0; break;   // cursor order, as before
-            }
-            if (best == null || a < bestA || (a == bestA && b <= bestB)) { best = m; bestA = a; bestB = b; }
+            double s = FightTargets.score(prio, player, m, cx, cy);   // lower wins, cursor distance breaks ties
+            if (best == null || s <= bestS) { best = m; bestS = s; }
         }
-        scanLevel = level; scanRadius = radius; scanX = cx; scanY = cy; scanAt = now; scanResult = best;
+        scanLevel = level; scanRadius = radius; scanFov = fov; scanX = cx; scanY = cy; scanAt = now; scanResult = best;
         if (best != null) publish(best);
         else targetUniqueID = -1;
         return best;
@@ -427,6 +464,11 @@ public final class AimAssist {
                 ty = p.y;
             }
         }
+        if (!Config.aimSilent) {
+            long p = smooth(m.getUniqueID(), tx, ty, cursorX, cursorY);
+            aimX = (int) (p >> 32); aimY = (int) p;
+            return p;
+        }
         int ax = Math.round(tx), ay = Math.round(ty);
         int strength = Config.aimStrength;
         if (strength < 100) { // 100 keeps the plain aim point, untouched
@@ -435,6 +477,26 @@ public final class AimAssist {
         }
         aimX = ax; aimY = ay;
         return pack(ax, ay);
+    }
+
+    /**
+     * Visible (non-silent) aim: the aim point follows the target with FightMath smoothing, frame-rate independent.
+     * A new target, or a pause in aiming, starts again from the cursor.
+     */
+    private static long smooth(int id, float tx, float ty, int cursorX, int cursorY) {
+        long now = System.nanoTime();
+        if (id != smoothId || now - smoothAt > SMOOTH_RESET_NANOS) {
+            smoothId = id;
+            smoothX = cursorX;
+            smoothY = cursorY;
+            smoothAt = now;
+        }
+        double dt = Math.min(0.1, (now - smoothAt) / 1e9);
+        smoothAt = now;
+        int k = Config.aimSmooth;
+        smoothX = (float) FightMath.smoothStep(smoothX, tx, k, dt);
+        smoothY = (float) FightMath.smoothStep(smoothY, ty, k, dt);
+        return pack(Math.round(smoothX), Math.round(smoothY));
     }
 
     /**
@@ -455,7 +517,5 @@ public final class AimAssist {
         return v;
     }
 
-    private static long pack(int x, int y) {
-        return ((long) x << 32) | (y & 0xffffffffL);
-    }
+    private static long pack(int x, int y) { return soloassist.util.Num.pack(x, y); }
 }

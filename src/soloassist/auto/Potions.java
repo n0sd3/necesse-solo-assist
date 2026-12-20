@@ -33,6 +33,8 @@ public final class Potions {
     private static final int UNCONFIRMED_COOLDOWN = 200;
 
     private static final int NO_MANA_CHAT_COOLDOWN = 6000;
+    private static final float HEAL_PREDICT_SECONDS = 0.8f;
+    private static final float BUFF_ENEMY_RANGE = 10 * 32f; // px, about 10 tiles
     private static final int BUFF_COOLDOWN = 60;         // ticks between two "drink buff potions" actions
     private static final int BUFF_SCAN_INTERVAL = 10;    // the inventory is only scanned this often
     private static final int BUFF_CHAT_COOLDOWN = 400;
@@ -112,6 +114,7 @@ public final class Potions {
         if (ticks - lastBuff < (buffFails >= MAX_UNCONFIRMED ? BUFF_COOLDOWN * 10 : BUFF_COOLDOWN)) return;
         if (!me.isInCombat()) return;
         if (Config.buffBossOnly && Act.bossNearby(me) == null) return;
+        if (Config.buffMinEnemies > 1 && FightTargets.hostilesNear(c, BUFF_ENEMY_RANGE) < Config.buffMinEnemies) return;
         int pending = pendingBuffPotions(me, me.getInv().main, 0);
         if (pending == 0) {
             buffSentPending = 0;
@@ -172,7 +175,13 @@ public final class Potions {
             potionFails++;
         }
         int hp = me.getHealth();
-        if (hp <= 0 || hp >= me.getMaxHealth() || me.getHealthPercent() >= Config.potionHealth) {
+        int maxHp = me.getMaxHealth();
+        boolean low = me.getHealthPercent() < Config.potionHealth;
+        if (!low && Config.healPredict && maxHp > 0) {
+            // Predictive: the hits already on their way would drop us below the threshold.
+            low = (hp - FightThreats.incomingDamage(HEAL_PREDICT_SECONDS)) / (float) maxHp < Config.potionHealth;
+        }
+        if (hp <= 0 || hp >= maxHp || !low) {
             potionFails = 0;
             return;
         }

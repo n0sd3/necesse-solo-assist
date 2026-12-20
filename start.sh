@@ -2,8 +2,9 @@
 # Abre o Necesse (se ainda nao estiver aberto) e injeta o Solo Assist no processo do jogo.
 set -euo pipefail
 cd "$(dirname "$0")"
-JDK=/opt/homebrew/opt/openjdk@17/bin
-LOG="$HOME/Library/Application Support/Necesse/latest-log.txt"
+source ./env.sh
+solo_need_jdk
+LOG="$NECESSE_LOG"
 [ -f build/SoloAssist.jar ] || ./build.sh
 if ! pgrep -f Necesse.jar >/dev/null; then
   echo "Abrindo o Necesse pela Steam..."

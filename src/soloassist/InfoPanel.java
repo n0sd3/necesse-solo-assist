@@ -157,7 +157,7 @@ public final class InfoPanel {
             night = we.isNight();
             sb.append("Dia ").append(we.getDay()).append(' ').append(we.getDayTimeReadable()).append(night ? " noite" : "");
         }
-        boolean fresh = worldNow - Dps.lastHitTime <= FIGHT_MEMORY_MS || worldNow - Dps.lastTakenTime <= FIGHT_MEMORY_MS;
+        boolean fresh = soloassist.util.Num.within(worldNow, Dps.lastHitTime, FIGHT_MEMORY_MS) || soloassist.util.Num.within(worldNow, Dps.lastTakenTime, FIGHT_MEMORY_MS);
         hotbarColor = TEXT;
         if (Config.infoDps) {
             int dps = Dps.current(c.client);
@@ -226,7 +226,7 @@ public final class InfoPanel {
         if (Config.radar) active.add(feature("Radar", Keys.RADAR, null));
         if (Config.aimAssist) {
             String mode = Config.aimMode == Config.AIM_MODE_TOGGLE ? "apertar" : "segurar";
-            active.add(feature("Mira", Keys.AIM_TOGGLE, Keys.aimHeld() ? "mirando" : mode));
+            active.add(feature("Mira", Keys.AIM_TOGGLE, (Keys.aimHeld() ? "mirando" : mode) + (Config.aimSilent ? "" : ", suave")));
         }
         if (Config.automation) {
             active.add(feature("Automacao", Keys.AUTOMATION, null));
@@ -235,7 +235,10 @@ public final class InfoPanel {
             if (Config.defEmergency) active.add("  emergencia");
             if (Config.defResummon) active.add("  reinvocar");
             if (Config.aimAutoAttack) active.add("  ataque automatico");
+            FightStatus.activeEntries(active);
         }
+        if (Config.combatEsp) active.add(feature("ESP de combate", Keys.COMBAT_ESP, null));
+        if (Config.bossAssist) active.add(feature("Chefes", Keys.BOSS_ASSIST, null));
         if (Config.colony) active.add(feature("Colonia", Keys.COLONY, null));
         if (Autonomous.isActive()) active.add(feature("Modo", Keys.AUTONOMOUS, Autonomous.modeName(Config.autoMode)));
         int w = 0;

@@ -184,6 +184,60 @@ public final class Config {
     public static volatile boolean defUseTrinket = true;    // emergency: the trinket ability
     public static volatile boolean defResummon = false;     // use the summon item again when summons are missing, out of combat
 
+    // ------------------------------------------------------------------ combate avancado (categoria Combate do menu)
+    // Aim
+    public static volatile boolean aimSilent = true;      // ataque vai direto ao alvo (cursor nunca se move); desligado: suaviza com aimSmooth
+    public static volatile int aimSmooth = 40;            // 0..95: quanto o ponto de mira "atrasa" por quadro ao seguir o alvo (so sem mira silenciosa)
+    public static final int FOV_RADIUS = 0, FOV_ANGLE = 1;
+    public static volatile int aimFovMode = FOV_RADIUS;   // raio em volta do cursor (aimRadius) ou cone a partir do jogador
+    public static volatile int aimFovDeg = 35;            // meia-abertura do cone, graus
+    public static final int TYPE_BOSS = 0, TYPE_RANGED = 1, TYPE_FAST = 2, TYPE_STRONG = 3;
+    public static volatile int aimTypeFirst = TYPE_RANGED; // prioridade "tipo": qual tipo de inimigo vem primeiro
+    // Attack
+    public static volatile boolean fightTrigger = false;  // triggerbot: ataca quando o cursor esta sobre um inimigo ao alcance
+    public static volatile boolean triggerNeedKey = false; // ...so com a tecla de mirar ativa
+    public static volatile int triggerDelayMs = 0;        // atraso extra antes do primeiro golpe (alem do tempo de reacao)
+    public static volatile boolean fightAura = false;     // kill aura: ataca o melhor inimigo ao alcance da arma
+    public static volatile int auraRange = 0;             // px; 0 = alcance da arma na mao
+    public static volatile int auraPriority = 1;          // mesmos modos de aimPriority
+    public static volatile boolean auraNeedKey = false;   // ...so com a tecla de mirar ativa
+    public static volatile boolean fightAuto = false;     // auto combat: anda, ataca e troca de alvo sozinho
+    public static volatile int autoCombatTiles = 16;      // distancia para notar inimigos
+    public static volatile int autoCombatLeash = 15;      // nao se afasta mais que isso do ponto em que ligou
+    public static volatile boolean autoSwitchTarget = true; // troca para um alvo bem melhor no meio da luta
+    public static volatile boolean fightWeaponContext = true;
+    public static volatile boolean avoidNpcFire = true;   // ataques automaticos nao disparam com NPC / animal / jogador entre voce e o alvo
+    public static volatile boolean showAutoRange = true;  // circulo do alcance efetivo do auto combate em volta do jogador
+    public static volatile boolean showMoveIntent = true; // mostra no mundo para onde o movimento simulado esta indo e por que // auto weapon: com chefe, a arma de maior DPS
+    // Movement
+    public static volatile boolean fightKite = false;     // auto kite: mantem distancia com arma a distancia
+    public static volatile int kiteMinTiles = 3;
+    public static volatile int kiteMaxTiles = 7;
+    public static volatile boolean kiteStrafe = true;     // dentro da faixa, anda de lado em volta do alvo
+    public static volatile boolean dodgeAreas = true;     // auto dodge tambem sai de areas de dano e avisos de chefe
+    public static volatile boolean dodgeMelee = true;     // ...e de inimigos avancando em voce
+    public static volatile int dodgeLookMs = 700;         // quanto a frente olhar
+    // Defense
+    public static volatile boolean fightEscape = false;   // auto escape: foge de situacoes perigosas
+    public static volatile float escapeHealth = 0.30f;
+    public static volatile int escapeDanger = 70;         // perigo (0..100) que tambem dispara a fuga
+    public static volatile int escapeTiles = 8;           // ate onde correr
+    public static volatile boolean healPredict = true;    // bebe antes se o dano a caminho levaria a vida abaixo do limite
+    public static volatile int buffMinEnemies = 1;        // pocoes de efeito so com pelo menos N inimigos perto
+    // Visuals
+    public static volatile boolean projTrajectory = true; // linha da trajetoria dos projeteis inimigos
+    public static volatile boolean projImpact = true;     // marca onde vao passar mais perto de voce
+    public static volatile boolean dangerTelegraphs = true; // avisos de ataques de chefe previstos
+    public static volatile boolean combatEsp = false;     // painel de dados ao lado dos inimigos
+    public static volatile boolean cespHp = true, cespDist = true, cespArmor = true, cespThreat = true;
+    public static volatile int combatEspCount = 6;        // inimigos mais proximos com dados
+    // Bosses
+    public static volatile boolean bossAssist = false;    // reconhece fases e ataques de chefes
+    public static volatile boolean bossAnnounce = true;   // fase nova e ataque anunciados no chat
+    public static volatile boolean bossFocus = true;      // aura / auto combat preferem o chefe
+    public static volatile boolean bossHud = true;        // fase e proximo ataque no painel de luta
+    public static volatile int combatSub = 0;             // subaba da categoria Combate
+
     // ------------------------------------------------------------------ hotkeys (InputID key codes, -1 = none)
     // Letters only: free in vanilla (H I K L N O P U Y) and present on a laptop keyboard. F7/F10/F11 are hard-coded.
     public static volatile int keyMenu = InputID.KEY_O;
@@ -201,6 +255,22 @@ public final class Config {
     public static volatile int keyAimHold = InputID.KEY_LEFT_ALT;    // held
     public static volatile int keyGatherHold = InputID.KEY_LEFT_ALT; // held; shares the key, the held item decides
     public static volatile int keyMarker = InputID.KEY_SEMICOLON;    // ';' (every free letter is taken)
+    // combate avancado: sem tecla por padrao (todas as letras livres ja estao em uso)
+    public static volatile int keySilentAim = -1;
+    public static volatile int keyTrigger = -1;
+    public static volatile int keyAura = -1;
+    public static volatile int keyAutoCombat = -1;
+    public static volatile int keyDodge = -1;
+    public static volatile int keyKite = -1;
+    public static volatile int keyEscape = -1;
+    public static volatile int keyAutoHeal = -1;
+    public static volatile int keyAutoBuff = -1;
+    public static volatile int keyAutoWeapon = -1;
+    public static volatile int keyBossAssist = -1;
+    public static volatile int keyProjEsp = -1;
+    public static volatile int keyDangerEsp = -1;
+    public static volatile int keyCombatEsp = -1;
+    public static volatile int keyPriorityCycle = -1;
 
     private static final int VERSION = 2;
     /** Set by load() when stored hotkeys were replaced; Hooks announces it once in chat. Not persisted. */
@@ -221,7 +291,15 @@ public final class Config {
             try (FileInputStream in = new FileInputStream(f)) {
                 p.load(in);
             } catch (Exception e) {
+                // keep the unreadable file aside: the next save() would otherwise overwrite it with defaults
                 System.err.println("[SoloAssist] could not read " + f + ": " + e);
+                File bad = new File(f.getPath() + ".corrupt-" + System.currentTimeMillis());
+                try {
+                    java.nio.file.Files.copy(f.toPath(), bad.toPath());
+                    System.err.println("[SoloAssist] copy kept as " + bad);
+                } catch (Exception copy) {
+                    System.err.println("[SoloAssist] could not keep a copy: " + copy);
+                }
             }
             for (Field fld : Config.class.getDeclaredFields()) {
                 if (!isSetting(fld)) continue;
@@ -327,6 +405,7 @@ public final class Config {
         panelStyle = clamp(panelStyle, STYLE_GAME, STYLE_NONE);
         panelOpacity = clamp(panelOpacity, 30, 100);
         menuTab = clamp(menuTab, 0, 7);
+        combatSub = clamp(combatSub, 0, 5);
         infoScale = clamp(infoScale, 60, 200);
         radarScale = clamp(radarScale, 60, 250);
         colonyScale = clamp(colonyScale, 60, 200);
@@ -345,7 +424,7 @@ public final class Config {
         aimMode = clamp(aimMode, AIM_MODE_HOLD, AIM_MODE_TOGGLE);
         weaponShortPx = clamp(weaponShortPx, 30, 300);
         weaponMediumPx = clamp(weaponMediumPx, weaponShortPx + 40, 700);
-        aimPriority = clamp(aimPriority, 0, 4);
+        aimPriority = clamp(aimPriority, 0, 6);
         aimStrength = clamp(aimStrength, 0, 100);
         potionHealth = clamp(potionHealth, 0.05f, 0.9f);
         eatHunger = clamp(eatHunger, 0f, 0.9f);
@@ -364,6 +443,23 @@ public final class Config {
         guardRetreatTiles = clamp(guardRetreatTiles, 2, 12);
         defEmergencyHealth = clamp(defEmergencyHealth, 0.05f, 0.8f);
         autoLeashTiles = clamp(autoLeashTiles, 3, 40);
+        aimSmooth = clamp(aimSmooth, 0, 95);
+        aimFovMode = clamp(aimFovMode, FOV_RADIUS, FOV_ANGLE);
+        aimFovDeg = clamp(aimFovDeg, 5, 180);
+        aimTypeFirst = clamp(aimTypeFirst, TYPE_BOSS, TYPE_STRONG);
+        triggerDelayMs = clamp(triggerDelayMs, 0, 500);
+        auraRange = clamp(auraRange, 0, 800);
+        auraPriority = clamp(auraPriority, 0, 6);
+        autoCombatTiles = clamp(autoCombatTiles, 3, 40);
+        autoCombatLeash = clamp(autoCombatLeash, 5, 40);
+        kiteMinTiles = clamp(kiteMinTiles, 1, 10);
+        kiteMaxTiles = clamp(kiteMaxTiles, kiteMinTiles + 1, 16);
+        dodgeLookMs = clamp(dodgeLookMs, 200, 1500);
+        escapeHealth = clamp(escapeHealth, 0.05f, 0.8f);
+        escapeDanger = clamp(escapeDanger, 10, 100);
+        escapeTiles = clamp(escapeTiles, 3, 20);
+        buffMinEnemies = clamp(buffMinEnemies, 1, 10);
+        combatEspCount = clamp(combatEspCount, 1, 20);
     }
 
     public static synchronized void save() {
@@ -375,8 +471,17 @@ public final class Config {
             File f = file();
             File dir = f.getParentFile();
             if (dir != null) dir.mkdirs();
-            try (FileOutputStream out = new FileOutputStream(f)) {
+            // write a temp file and move it over the real one: a crash mid-write never leaves a truncated file
+            File tmp = new File(f.getPath() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
                 p.store(out, "Solo Assist");
+                out.getFD().sync();
+            }
+            try {
+                java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (Exception e) {
             System.err.println("[SoloAssist] could not save settings: " + e);
@@ -428,12 +533,9 @@ public final class Config {
         return Modifier.isPublic(m) && Modifier.isStatic(m) && !Modifier.isFinal(m);
     }
 
-    private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+    private static int clamp(int v, int lo, int hi) { return soloassist.util.Num.clamp(v, lo, hi); }
 
-    private static float clamp(float v, float lo, float hi) {
-        if (Float.isNaN(v)) return lo;
-        return Math.max(lo, Math.min(hi, v));
-    }
+    private static float clamp(float v, float lo, float hi) { return soloassist.util.Num.clamp(v, lo, hi); }
 
     // ------------------------------------------------------------------ defaults (for the menu's "restaurar padroes")
 

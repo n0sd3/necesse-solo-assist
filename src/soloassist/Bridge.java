@@ -40,7 +40,22 @@ public final class Bridge {
     private static URLClassLoader loader;
     private static File tmpJar;
     private static String corePath;
-    private static Method mFrame, mTick, mWorld, mHud, mHit, mAttack, mAngle, mPos, mCtl, mTool, mServer, mMenuHud;
+    /**
+     * Every core delegate, resolved together and published through one volatile field: the render, client and
+     * in-process server threads see either the whole set or none of it, and unload() clears it before closing the
+     * loader so no thread keeps calling into a dropped core.
+     */
+    private static final class Delegates {
+        final Method frame, tick, world, hud, hit, attack, angle, pos, ctl, tool, server, menuHud;
+        Delegates(Method frame, Method tick, Method world, Method hud, Method hit, Method attack, Method angle,
+                  Method pos, Method ctl, Method tool, Method server, Method menuHud) {
+            this.frame = frame; this.tick = tick; this.world = world; this.hud = hud; this.hit = hit;
+            this.attack = attack; this.angle = angle; this.pos = pos; this.ctl = ctl; this.tool = tool;
+            this.server = server; this.menuHud = menuHud;
+        }
+    }
+    private static volatile Delegates d;
+    private static final long[] lastCallError = new long[1];
 
     private static boolean keyWas;
     private static int frames;
@@ -92,21 +107,23 @@ public final class Bridge {
             Class<?> dps = Class.forName("soloassist.Dps", true, loader);
             Class<?> fake = Class.forName("soloassist.auto.InputFake", true, loader);
             Class<?> colony = Class.forName("soloassist.Colony", true, loader);
-            mFrame = hooks.getMethod("frame", MainGame.class, TickManager.class);
-            mTick = hooks.getMethod("clientTick", Client.class);
-            mWorld = hooks.getMethod("drawWorld", MainGame.class, TickManager.class);
-            mHud = hooks.getMethod("drawHud", MainGame.class, TickManager.class);
-            mHit = dps.getMethod("onMobHit", Mob.class, MobWasHitEvent.class, Attacker.class);
-            mAttack = fake.getMethod("attackPoint", PlayerMob.class, PlayerInventorySlot.class, int.class, int.class);
-            mAngle = fake.getMethod("handlerAngle", AttackHandler.class, PlayerMob.class, GameCamera.class, int.class);
-            mPos = fake.getMethod("handlerPos", AttackHandler.class, PlayerMob.class, Point.class);
-            mCtl = fake.getMethod("controlDown", Control.class, boolean.class);
-            mTool = fake.getMethod("toolPos", PlayerMob.class, Point.class);
-            mMenuHud = hooks.getMethod("drawMenuHud", MainMenu.class, TickManager.class);
-            mServer = colony.getMethod("onServerThreadRun", ServerTickThread.class);
+            Delegates nd = new Delegates(
+                    hooks.getMethod("frame", MainGame.class, TickManager.class),
+                    hooks.getMethod("clientTick", Client.class),
+                    hooks.getMethod("drawWorld", MainGame.class, TickManager.class),
+                    hooks.getMethod("drawHud", MainGame.class, TickManager.class),
+                    dps.getMethod("onMobHit", Mob.class, MobWasHitEvent.class, Attacker.class),
+                    fake.getMethod("attackPoint", PlayerMob.class, PlayerInventorySlot.class, int.class, int.class),
+                    fake.getMethod("handlerAngle", AttackHandler.class, PlayerMob.class, GameCamera.class, int.class),
+                    fake.getMethod("handlerPos", AttackHandler.class, PlayerMob.class, Point.class),
+                    fake.getMethod("controlDown", Control.class, boolean.class),
+                    fake.getMethod("toolPos", PlayerMob.class, Point.class),
+                    colony.getMethod("onServerThreadRun", ServerTickThread.class),
+                    hooks.getMethod("drawMenuHud", MainMenu.class, TickManager.class));
             Class<?> core = Class.forName("soloassist.Core", true, loader);
             keyLoad = (Integer) core.getMethod("loadKey").invoke(null);
             core.getMethod("start").invoke(null);
+            d = nd; // publish only once Core.start() succeeded
             loaded = true;
             log("Solo Assist carregado");
         } catch (Throwable t) {
@@ -118,6 +135,7 @@ public final class Bridge {
 
     public static synchronized void unload() {
         if (!loaded && loader == null) return;
+        d = null; // stop every thread from entering the core before it is torn down
         try {
             Class<?> core = Class.forName("soloassist.Core", true, loader);
             core.getMethod("stop").invoke(null);
@@ -131,7 +149,7 @@ public final class Bridge {
 
     private static void drop() {
         loaded = false;
-        mFrame = mTick = mWorld = mHud = mHit = mAttack = mAngle = mPos = mCtl = mTool = mServer = mMenuHud = null;
+        d = null;
         try { if (loader != null) loader.close(); } catch (Throwable ignored) {}
         loader = null;
         if (tmpJar != null) { tmpJar.delete(); tmpJar = null; }
@@ -143,48 +161,48 @@ public final class Bridge {
 
     public static void frame(MainGame game, TickManager tm) {
         try { poll(); } catch (Throwable t) { t.printStackTrace(); }
-        Method m = mFrame;
-        if (m != null) call(m, game, tm);
+        Delegates x = d;
+        if (x != null) call(x.frame, game, tm);
     }
 
-    public static void clientTick(Client c) { Method m = mTick; if (m != null) call(m, c); }
-    public static void drawWorld(MainGame g, TickManager tm) { Method m = mWorld; if (m != null) call(m, g, tm); }
-    public static void drawHud(MainGame g, TickManager tm) { Method m = mHud; if (m != null) call(m, g, tm); }
+    public static void clientTick(Client c) { Delegates x = d; if (x != null) call(x.tick, c); }
+    public static void drawWorld(MainGame g, TickManager tm) { Delegates x = d; if (x != null) call(x.world, g, tm); }
+    public static void drawHud(MainGame g, TickManager tm) { Delegates x = d; if (x != null) call(x.hud, g, tm); }
     public static void drawMenuHud(MainMenu g, TickManager tm) {
         try { poll(); } catch (Throwable t) { t.printStackTrace(); }
-        Method m = mMenuHud;
-        if (m != null) call(m, g, tm);
+        Delegates x = d;
+        if (x != null) call(x.menuHud, g, tm);
     }
-    public static void onMobHit(Mob mob, MobWasHitEvent e, Attacker a) { Method m = mHit; if (m != null) call(m, mob, e, a); }
-    public static void onServerThreadRun(ServerTickThread t) { Method m = mServer; if (m != null) call(m, t); }
+    public static void onMobHit(Mob mob, MobWasHitEvent e, Attacker a) { Delegates x = d; if (x != null) call(x.hit, mob, e, a); }
+    public static void onServerThreadRun(ServerTickThread t) { Delegates x = d; if (x != null) call(x.server, t); }
 
     public static long attackPoint(PlayerMob p, PlayerInventorySlot s, int x, int y) {
-        Method m = mAttack;
-        if (m != null) { Object r = call(m, p, s, x, y); if (r instanceof Long) return (Long) r; }
+        Delegates dl = d;
+        if (dl != null) { Object r = call(dl.attack, p, s, x, y); if (r instanceof Long) return (Long) r; }
         return ((long) x << 32) | (y & 0xffffffffL);
     }
 
     public static int handlerAngle(AttackHandler h, PlayerMob p, GameCamera cam, int ret) {
-        Method m = mAngle;
-        if (m != null) { Object r = call(m, h, p, cam, ret); if (r instanceof Integer) return (Integer) r; }
+        Delegates x = d;
+        if (x != null) { Object r = call(x.angle, h, p, cam, ret); if (r instanceof Integer) return (Integer) r; }
         return ret;
     }
 
     public static Point handlerPos(AttackHandler h, PlayerMob p, Point ret) {
-        Method m = mPos;
-        if (m != null) { Object r = call(m, h, p, ret); if (r instanceof Point) return (Point) r; }
+        Delegates x = d;
+        if (x != null) { Object r = call(x.pos, h, p, ret); if (r instanceof Point) return (Point) r; }
         return ret;
     }
 
     public static Point toolPos(PlayerMob p, Point ret) {
-        Method m = mTool;
-        if (m != null) { Object r = call(m, p, ret); if (r instanceof Point) return (Point) r; }
+        Delegates x = d;
+        if (x != null) { Object r = call(x.tool, p, ret); if (r instanceof Point) return (Point) r; }
         return ret;
     }
 
     public static boolean controlDown(Control c, boolean ret) {
-        Method m = mCtl;
-        if (m != null) { Object r = call(m, c, ret); if (r instanceof Boolean) return (Boolean) r; }
+        Delegates x = d;
+        if (x != null) { Object r = call(x.ctl, c, ret); if (r instanceof Boolean) return (Boolean) r; }
         return ret;
     }
 
@@ -192,7 +210,16 @@ public final class Bridge {
         try {
             return m.invoke(null, args);
         } catch (Throwable t) {
-            // the core reports its own errors; this only fires for a broken load
+            // the core reports its own errors; this only fires for a broken load (linkage, signature mismatch):
+            // log the real cause, at most once every 10 s, so it is visible without flooding the log
+            Throwable cause = t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null ? t.getCause() : t;
+            long now = System.currentTimeMillis();
+            boolean print;
+            synchronized (lastCallError) {
+                print = now - lastCallError[0] >= 10000;
+                if (print) lastCallError[0] = now;
+            }
+            if (print) { log("delegate " + m.getName() + " failed: " + cause); cause.printStackTrace(); }
             return null;
         }
     }

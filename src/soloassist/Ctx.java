@@ -29,13 +29,18 @@ public final class Ctx {
         this.window = WindowManager.getWindow();
     }
 
-    /** @return null unless a world is loaded and the local player has spawned. */
+    /**
+     * @return null unless a singleplayer world is loaded and the local player has spawned. This is the single gate
+     *         of every feature: on a multiplayer server nothing runs (the project is scoped to solo worlds), and
+     *         leaving a solo world for a server goes through the normal "left world" cleanup.
+     */
     public static Ctx current() {
         State s = GlobalData.getCurrentState();
         if (!(s instanceof MainGame)) return null;
         MainGame game = (MainGame) s;
         Client c = game.getClient();
         if (c == null || c.hasDisconnected() || !c.loading.isDone()) return null;
+        if (!c.isSingleplayer()) return null;
         if (c.getLevel() == null || c.getPlayer() == null || game.getCamera() == null) return null;
         ClientClient me = c.getClient();
         if (me == null || !me.hasSpawned()) return null;

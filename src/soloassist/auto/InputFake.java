@@ -110,6 +110,14 @@ public final class InputFake {
         return isLive() ? owner : NONE;
     }
 
+    /** Movement keys being faked right now (-1/0/1): the evade layer when live, else the owner's keys. */
+    public static int currentMoveX() { return evadeLive() ? evX : (isLive() ? moveX : 0); }
+
+    public static int currentMoveY() { return evadeLive() ? evY : (isLive() ? moveY : 0); }
+
+    /** True while the evade layer (dodge / escape) drives the movement keys. */
+    public static boolean evadeLive() { return evLive && System.nanoTime() - evUntil < 0; }
+
     public static boolean isMoving() {
         return isLive() && (moveX != 0 || moveY != 0);
     }
@@ -196,7 +204,5 @@ public final class InputFake {
         return ret;
     }
 
-    private static long pack(int x, int y) {
-        return ((long) x << 32) | (y & 0xffffffffL);
-    }
+    private static long pack(int x, int y) { return soloassist.util.Num.pack(x, y); }
 }

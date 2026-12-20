@@ -10,6 +10,10 @@ import necesse.gfx.GameColor;
 import necesse.gfx.forms.MainGameFormManager;
 import soloassist.auto.Autonomous;
 import soloassist.auto.Combat;
+import soloassist.auto.FightBosses;
+import soloassist.auto.FightCore;
+import soloassist.auto.FightTargets;
+import soloassist.auto.FightThreats;
 import soloassist.auto.InputFake;
 import soloassist.ui.Finder;
 import soloassist.ui.Menu;
@@ -23,8 +27,10 @@ import soloassist.ui.Panels;
 public final class Hooks {
     // report slots: 0 frame, 1 tick, 2 radar, 3 automation (dispatcher), 4 colony, 5 esp, 6 hud/info panel, 7 dps,
     // 8 aim, 9 menu, 10 panels, 11 potions, 12 inventory, 13 fishing, 14 gather, 15 combat, 16 autonomous,
-    // 17 input fake, 18 keys, 19 status indicator, 20 evade, 21 defense, 22 markers, 23 torch, 24 finder, 25 farm
-    private static final long[] lastError = new long[32];
+    // 17 input fake, 18 keys, 19 status indicator, 20 evade, 21 defense, 22 markers, 23 torch, 24 finder, 25 farm,
+    // 26 fight threats, 27 fight bosses, 28 fight targets, 29 fight core, 30 fight escape, 31 fight esp,
+    // 32 move intent
+    private static final long[] lastError = new long[64];
     private static boolean wasInWorld; // client thread
 
     private Hooks() {}
@@ -44,16 +50,39 @@ public final class Hooks {
                 try { Panels.frame(c); } catch (Throwable t) { report(10, "panels", t); }
             } else if (wasInWorld) {
                 wasInWorld = false;
-                try { MapRadar.remove(); } catch (Throwable t) { report(2, "radar minimapa", t); }
-                try { Automation.onLeftWorld(); } catch (Throwable t) { report(3, "automation", t); }
-                try { Colony.onLeftWorld(); } catch (Throwable t) { report(4, "colony", t); }
-                try { AimAssist.onLeftWorld(); } catch (Throwable t) { report(8, "aim", t); }
-                try { Menu.onLeftWorld(); } catch (Throwable t) { report(9, "menu", t); }
-                try { Panels.onLeftWorld(); } catch (Throwable t) { report(10, "panels", t); }
-                try { Markers.onLeftWorld(); } catch (Throwable t) { report(22, "marcadores", t); }
-                try { Finder.onLeftWorld(); } catch (Throwable t) { report(24, "localizador", t); }
+                leaveWorld();
             }
         } catch (Throwable t) { report(0, "frame", t); }
+    }
+
+    /**
+     * Every per-world reset, in one place: leaving a world, the panic switch and unloading all go through here, so a
+     * module added later is cleaned up on every path. Each step is isolated so one failure cannot skip the rest.
+     */
+    static void leaveWorld() { leaveWorld(false); }
+
+    /** @param panic true from the panic switch: the world is still there, so the finder's results and the death-marker tracking are kept. */
+    static void leaveWorld(boolean panic) {
+        safe(17, "input fake", InputFake::releaseAll);
+        safe(18, "keys", Keys::resetAim);
+        safe(2, "radar minimapa", MapRadar::remove);
+        safe(3, "automation", Automation::onLeftWorld);
+        safe(4, "colony", Colony::onLeftWorld);
+        safe(8, "aim", AimAssist::onLeftWorld);
+        safe(9, "menu", Menu::onLeftWorld);
+        safe(10, "panels", Panels::onLeftWorld);
+        safe(26, "ameacas", FightThreats::onLeftWorld);
+        safe(27, "chefes", FightBosses::onLeftWorld);
+        safe(28, "alvos", FightTargets::onLeftWorld);
+        safe(31, "esp de combate", FightEsp::onLeftWorld);
+        safe(32, "destino do movimento", soloassist.auto.MoveIntent::onLeftWorld);
+        if (!panic) safe(22, "marcadores", Markers::onLeftWorld); // keeps the last alive spot for the death marker
+        if (!panic) safe(24, "localizador", Finder::onLeftWorld);
+    }
+
+    /** Runs a step, reporting (never rethrowing) anything it throws. */
+    static void safe(int slot, String module, Runnable r) {
+        try { r.run(); } catch (Throwable t) { report(slot, module, t); }
     }
 
     private static void announceMigration(Ctx c) {
@@ -76,8 +105,12 @@ public final class Hooks {
         try { if (Config.radar) Radar.tick(c); } catch (Throwable t) { report(2, "radar", t); }
         try { MapRadar.tick(c); } catch (Throwable t) { report(2, "radar minimapa", t); }
         try { AimAssist.tick(c); } catch (Throwable t) { report(8, "aim", t); }
+        // combat snapshot first: Evade, escape, potions and the combat ESP read it this tick
+        try { FightThreats.tick(c); } catch (Throwable t) { report(26, "ameacas", t); }
+        try { FightBosses.tick(c); } catch (Throwable t) { report(27, "chefes", t); }
+        try { FightTargets.tick(c); } catch (Throwable t) { report(28, "alvos", t); }
         // called even with the master switch off or while paused / dead, so running automations can stop
-        try { Automation.tick(c); } catch (Throwable t) { report(3, "automation", t); Automation.stopAll(c, "erro interno"); }
+        try { Automation.tick(c); } catch (Throwable t) { report(3, "automation", t); safe(3, "automation stop", () -> Automation.stopAll(c, "erro interno")); }
         try { Colony.tick(c); } catch (Throwable t) { report(4, "colony", t); }
         try { Markers.tick(c); } catch (Throwable t) { report(22, "marcadores", t); }
         try { Dps.tickFight(c); } catch (Throwable t) { report(7, "luta", t); }
@@ -94,8 +127,11 @@ public final class Hooks {
         try { if (Config.esp) Esp.drawWorld(c); } catch (Throwable t) { report(5, "esp", t); }
         // independent of the ESP toggle; AimAssist gates itself on Config.aimAssist + the hold key
         try { AimAssist.drawWorld(c); } catch (Throwable t) { report(8, "aim overlay", t); }
-        try { if (Config.automation && Config.aimAutoAttack) Combat.frame(c); } catch (Throwable t) { report(15, "combate", t); InputFake.release(InputFake.COMBAT); }
-        try { Autonomous.frame(c); } catch (Throwable t) { report(16, "autonomo", t); Autonomous.stop(c, "erro interno"); }
+        try { if (Config.automation && Config.aimAutoAttack) Combat.frame(c); } catch (Throwable t) { report(15, "combate", t); safe(17, "input fake", () -> InputFake.release(InputFake.COMBAT)); }
+        try { if (Config.automation) FightCore.frame(c); } catch (Throwable t) { report(29, "combate avancado", t); safe(17, "input fake", () -> InputFake.release(InputFake.COMBAT)); }
+        try { soloassist.auto.MoveIntent.drawWorld(c); } catch (Throwable t) { report(32, "destino do movimento", t); }
+        try { FightEsp.drawWorld(c); } catch (Throwable t) { report(31, "esp de combate", t); }
+        try { Autonomous.frame(c); } catch (Throwable t) { report(16, "autonomo", t); safe(16, "autonomo stop", () -> Autonomous.stop(c, "erro interno")); }
         try { Autonomous.drawWorld(c); } catch (Throwable t) { report(19, "marca da protecao", t); }
         try { Finder.drawWorld(c); } catch (Throwable t) { report(24, "localizador", t); }
     }

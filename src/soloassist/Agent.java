@@ -43,6 +43,7 @@ public final class Agent {
             int ok = 0;
             for (Class<?> patch : PATCHES) {
                 try {
+                    if (!targetExists(patch)) continue;
                     apply(inst, patch);
                     ok++;
                 } catch (Throwable t) {
@@ -56,6 +57,27 @@ public final class Agent {
         } catch (Throwable t) {
             System.err.println("[SoloAssist] injection failed: " + t);
             t.printStackTrace();
+        }
+    }
+
+    /**
+     * A ByteBuddy matcher that matches nothing installs nothing and throws nothing, so a game update that renames or
+     * changes a hooked method would otherwise be reported as a working hook. Check the exact declared method the
+     * matcher looks for first, and report a missing one by name.
+     */
+    private static boolean targetExists(Class<?> patch) {
+        ModMethodPatch info = patch.getAnnotation(ModMethodPatch.class);
+        if (info == null) {
+            System.err.println("[SoloAssist] patch " + patch.getSimpleName() + " has no @ModMethodPatch");
+            return false;
+        }
+        try {
+            info.target().getDeclaredMethod(info.name(), info.arguments());
+            return true;
+        } catch (NoSuchMethodException e) {
+            System.err.println("[SoloAssist] hook " + patch.getSimpleName() + " inactive: "
+                    + info.target().getName() + "." + info.name() + " not found (game version changed?)");
+            return false;
         }
     }
 

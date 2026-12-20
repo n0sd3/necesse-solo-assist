@@ -201,6 +201,15 @@ public final class Autonomous {
     }
 
     /** Modes call this to describe what they are doing ("minerando ferro", "esperando peixe"). */
+    private static int labelMode = -1;
+    private static String labelText = "Modo autonomo";
+
+    /** "Modo Vigia" etc., cached so the movement overlay does not build a string every tick. */
+    static String modeLabel() {
+        if (labelMode != Config.autoMode) { labelMode = Config.autoMode; labelText = "Modo " + modeName(labelMode); }
+        return labelText;
+    }
+
     public static void setStatus(String s) { status = s == null ? "" : s; }
 
     // ------------------------------------------------------------------ per-mode behaviour
@@ -250,6 +259,7 @@ public final class Autonomous {
         guardEngageMs = 0;
         frameOk = false;
         gPath = null;
+        gPathFailed = false;
         blockerTicks = 0;
         hitTile = null;
         hitTicks = idleTicks = 0;
@@ -408,6 +418,7 @@ public final class Autonomous {
                 else { rx = 0; ry = 0; }
             }
             InputFake.move(A, rx, ry);
+            if (rx != 0 || ry != 0) MoveIntent.dir(modeLabel(), me, rx, ry, 64f, "recuando do alvo");
         } else if (!can || (!ranged && dist > Math.max(reach * 0.6, 40))) {
             if (!walkTo(c, tx, ty, NEAR_TILE)) { // no route to it: give up on this one for a while
                 badMobs.add(t.getUniqueID());
@@ -573,6 +584,8 @@ public final class Autonomous {
 
     private static ArrayList<FinalPathPoint> gPath;
     private static int gPathIdx, gPathTick, gGoalX = Integer.MIN_VALUE, gGoalY;
+    /** The last search for (gGoalX, gGoalY) found no route: do not run A* again for it until the re-plan interval. */
+    private static boolean gPathFailed;
     static final BiPredicate<Point, Point> NEAR_TILE = new NearTile();
 
     private static final class NearTile implements BiPredicate<Point, Point> {
@@ -594,12 +607,16 @@ public final class Autonomous {
      */
     static boolean walkTo(Ctx c, float x, float y, BiPredicate<Point, Point> at) {
         PlayerMob me = c.me;
+        MoveIntent.set(modeLabel(), x, y, status);
         if (walkClear(c.level, me.x, me.y, x, y)) {
             gPath = null;
+            MoveIntent.straight();
             InputFake.moveTowards(A, me, x, y, 6f);
             return true;
         }
         int gx = (int) Math.floor(x / 32f), gy = (int) Math.floor(y / 32f);
+        if (gPathFailed && gx == gGoalX && gy == gGoalY && ticksActive - gPathTick < 20) return false;
+        gPathFailed = false;
         if (gPath == null || gx != gGoalX || gy != gGoalY || ticksActive - gPathTick >= 20) {
             gPath = null;
             gPathIdx = 0;
@@ -609,17 +626,70 @@ public final class Autonomous {
             PathResult<Point, TilePathfinding> res = TilePathfinding.findPath(c.client.tickManager(), me, gx, gy,
                     new PathOptions(), at, PATH_ITERATIONS);
             if (res != null && res.foundTarget && res.path != null) gPath = TilePathfinding.reducePathPoints(res.finder, res.path);
-            if (gPath == null) return false;
+            if (gPath == null) { gPathFailed = true; return false; }
         }
         while (gPathIdx < gPath.size()) {
             FinalPathPoint wp = gPath.get(gPathIdx);
             float wx = wp.x * 32 + 16, wy = wp.y * 32 + 16;
             if (Math.abs(wx - me.x) <= 10f && Math.abs(wy - me.y) <= 10f) { gPathIdx++; continue; }
+            MoveIntent.route(gPath, gPathIdx);
             InputFake.moveTowards(A, me, wx, wy, 6f);
             return true;
         }
         InputFake.moveTowards(A, me, x, y, 6f); // route walked: close the last stretch directly
         return true;
+    }
+
+    // owner-parameterised walking (FightCore): own route state and a wall-clock tick, since ticksActive only runs
+    // while an autonomous mode is active
+    private static ArrayList<FinalPathPoint> oPath;
+    private static int oPathIdx, oPathTick, oGoalX = Integer.MIN_VALUE, oGoalY;
+    private static boolean oPathFailed;
+
+    private static int wallTick() { return (int) (System.nanoTime() / 50000000L); }
+
+    /** Same as walkTo, for any InputFake owner (FightCore walks with InputFake.COMBAT). @return false without a route. */
+    static boolean walkTo(Ctx c, int owner, float x, float y, BiPredicate<Point, Point> at) {
+        PlayerMob me = c.me;
+        if (walkClear(c.level, me.x, me.y, x, y)) {
+            oPath = null;
+            MoveIntent.straight();
+            InputFake.moveTowards(owner, me, x, y, 6f);
+            return true;
+        }
+        int now = wallTick();
+        int gx = (int) Math.floor(x / 32f), gy = (int) Math.floor(y / 32f);
+        if (oPathFailed && gx == oGoalX && gy == oGoalY && now - oPathTick < 20) return false;
+        oPathFailed = false;
+        if (oPath == null || gx != oGoalX || gy != oGoalY || now - oPathTick >= 20) {
+            oPath = null;
+            oPathIdx = 0;
+            oGoalX = gx;
+            oGoalY = gy;
+            oPathTick = now;
+            PathResult<Point, TilePathfinding> res = TilePathfinding.findPath(c.client.tickManager(), me, gx, gy,
+                    new PathOptions(), at, PATH_ITERATIONS);
+            if (res != null && res.foundTarget && res.path != null) oPath = TilePathfinding.reducePathPoints(res.finder, res.path);
+            if (oPath == null) { oPathFailed = true; return false; }
+        }
+        while (oPathIdx < oPath.size()) {
+            FinalPathPoint wp = oPath.get(oPathIdx);
+            float wx = wp.x * 32 + 16, wy = wp.y * 32 + 16;
+            if (Math.abs(wx - me.x) <= 10f && Math.abs(wy - me.y) <= 10f) { oPathIdx++; continue; }
+            MoveIntent.route(oPath, oPathIdx);
+            InputFake.moveTowards(owner, me, wx, wy, 6f);
+            return true;
+        }
+        InputFake.moveTowards(owner, me, x, y, 6f);
+        return true;
+    }
+
+    /** Forgets the owner-parameterised route (FightCore.onLeftWorld). */
+    static void resetOwnerPath() {
+        oPath = null;
+        oPathIdx = 0;
+        oPathFailed = false;
+        oGoalX = Integer.MIN_VALUE;
     }
 
     private static String stepFish(Ctx c) {
@@ -758,6 +828,9 @@ public final class Autonomous {
             dropAttackInput();
             return "nao consegui quebrar o alvo";
         }
+        // not wanted any more (broken, or a protected settlement tile): never pick this tile again this run,
+        // otherwise a scan that does not filter it hands it straight back and the mode loops on it
+        if (!isWanted(c.level, p.x, p.y)) badTiles.add(key(p.x, p.y));
         hitTile = null;
         dropAttackInput();
         return null;
@@ -835,6 +908,8 @@ public final class Autonomous {
             FinalPathPoint wp = path.get(pathIdx);
             float wx = wp.x * 32 + 16, wy = wp.y * 32 + 16;
             if (Math.abs(wx - me.x) <= 10f && Math.abs(wy - me.y) <= 10f) { pathIdx++; continue; }
+            MoveIntent.route(path, pathIdx);
+            MoveIntent.set(modeLabel(), path.get(path.size() - 1).x * 32 + 16, path.get(path.size() - 1).y * 32 + 16, status);
             InputFake.moveTowards(A, me, wx, wy, 6f);
             return null;
         }

@@ -241,6 +241,9 @@ public final class Menu {
         private static final int TITLE_H = 32, CHIP_Y = TITLE_H + 2, TAB_Y = CHIP_Y + 24, TOP = TAB_Y + 28;
         private static final int TIP_W = 320;
         private static final String[] TABS = {"Geral", "Paineis", "ESP", "Combate", "Automacao", "Autonomo", "Itens", "Atalhos"};
+        /** Sub-tabs of "Combate" (tab 3); their pages live in boxes[SUB0 + i]. */
+        private static final String[] SUBS = {"Aim", "Attack", "Movement", "Defense", "Visuals", "Bosses"};
+        private static final int COMBAT_TAB = 3, SUB0 = 8;
         private static final String[] CHIP_FIELDS = {"esp", "radar", "aimAssist", "panel", "automation"};
         private static final String[] CHIP_NAMES = {"ESP", "Radar", "Mira", "Info", "Automacao"};
 
@@ -254,7 +257,7 @@ public final class Menu {
         private final ArrayList<ArrayList<String>> pageFields = new ArrayList<ArrayList<String>>();
         private final ArrayList<Reset> resets = new ArrayList<Reset>();
         private final FormSwitcher pages;
-        private final FormContentBox[] boxes = new FormContentBox[TABS.length];
+        private final FormContentBox[] boxes = new FormContentBox[TABS.length + SUBS.length];
         private final FormTextButtonToggle[] tabButtons = new FormTextButtonToggle[TABS.length];
         private final FormTextButtonToggle[] chips = new FormTextButtonToggle[CHIP_FIELDS.length];
         private final Field[] chipFields = new Field[CHIP_FIELDS.length];
@@ -272,6 +275,11 @@ public final class Menu {
         private boolean startShownActive;
         private Keys.Bind capture;
         private int tab;
+        /** Index into boxes of the page on screen (differs from tab inside Combate). */
+        private int shown;
+        private final FormTextButtonToggle[][] subButtons = new FormTextButtonToggle[SUBS.length][SUBS.length];
+        private final FormLabel[] subStatus = new FormLabel[SUBS.length];
+        private long statusAt;
 
         // layout cursor, only meaningful while the constructor runs
         private FormContentBox pg;
@@ -293,6 +301,7 @@ public final class Menu {
                     }
                     Config.menuX = e.x;
                     Config.menuY = e.y;
+                    markDirty();
                 }
             });
             addComponent(new FormLabel("Solo Assist", new FontOptions(20).color(textColor), FormLabel.ALIGN_MID, fw / 2, 6));
@@ -337,10 +346,20 @@ public final class Menu {
                     public void onEvent(FormInputEvent<FormTextButtonToggle> e) { selectTab(index); }
                 });
             }
+            for (int i = 0; i < SUBS.length; i++) {
+                pageFields.add(new ArrayList<String>());
+                boxes[SUB0 + i] = pages.addComponent(new FormContentBox(0, TOP, fw, fh - TOP - 6));
+            }
             buildGeneral();
             buildPanels();
             buildEsp();
             buildCombat();
+            buildCombatAim();
+            buildCombatAttack();
+            buildCombatMovement();
+            buildCombatDefense();
+            buildCombatVisuals();
+            buildCombatBosses();
             buildAutomation();
             buildAutonomous();
             buildItems();
@@ -527,40 +546,10 @@ public final class Menu {
             endPage();
         }
 
+        /** Tab 3 itself has no page of its own: selectTab shows the current Combate sub-page instead. */
         private void buildCombat() {
-            page(3);
-            header("Mira");
-            pick("aimMode", "Como mirar", new String[] {"Segurar a tecla", "Ligar / desligar"}, Config.AIM_MODE_HOLD,
-                    "Segurar: mira so enquanto a tecla de mirar esta apertada. Ligar/desligar: um aperto liga a mira, outro desliga "
-                            + "(so vale com uma arma na mao; trocar de mundo desliga).");
-            check("aimAssist", "Aim assist",
-                    "Segurando a tecla de mirar com uma arma na mao, o ataque vai para o inimigo mais proximo do cursor.");
-            slider("aimRadius", "Raio em volta do cursor", 20, 400, " px");
-            check("aimLead", "Antecipar o movimento do alvo", "Mira um pouco a frente de alvos que estao andando.");
-            check("aimRing", "Mostrar o circulo em volta do cursor", "Desligado, sobra so a marca sobre o alvo.");
-            header("Alvo");
-            pick("aimPriority", "Prioridade de alvo",
-                    new String[] {"Mais perto do cursor", "Mais perto de voce", "Menor vida", "Chefe primeiro", "Quem te acertou por ultimo"},
-                    0, "Escolhe entre os inimigos perto do cursor. 'Quem te acertou' cai para 'Mais perto do cursor' se ninguem "
-                    + "te acertou nos ultimos 5 s.");
-            slider("aimStrength", "Forca da mira", 0, 100, "%");
-            check("summonFocus", "Invocacoes focam o alvo travado",
-                    "Com um alvo travado, suas invocacoes atacam o mesmo alvo, como ao clicar com a arma de invocacao.");
-            hint("Travar alvo e trocar de alvo: teclas (padrao , e .) na aba Atalhos.");
-            header("Ataque");
-            check("aimAutoAttack", "Atacar sozinho enquanto a tecla de mirar esta segurada",
-                    "Precisa do aim assist e da chave geral da automacao ligados.");
-            pick("reactionMode", "Tempo de reacao (ataque, movimento e desvio)", new String[] {"Instantaneo", "Humanizado"}, Config.REACT_HUMAN,
-                    "Instantaneo: age assim que o jogo permite. Humanizado: espera um tempo aleatorio de reacao humana "
-                            + "(150 a 300 ms para atacar ou ir atras de um alvo, 110 a 230 ms para desviar). "
-                            + "Vale para o ataque automatico, o Vigia, a Protecao e o desvio de projeteis.");
-            check("autoBestWeapon", "Escolher sozinho a arma por alcance (curto, medio, longo)",
-                    "No ataque automatico e no modo Vigia: arma de curto alcance quando o inimigo esta perto, de medio alcance na "
-                            + "faixa do meio e de longo alcance quando esta longe. Se faltar municao, mana ou arma da faixa, usa a mais proxima. "
-                            + "A tecla 'Trocar para a melhor arma' funciona sempre.");
-            slider("weaponShortPx", "Alcance curto ate", 30, 300, " px");
-            slider("weaponMediumPx", "Alcance medio ate (acima disso, longo)", 70, 700, " px");
-            resetButton();
+            page(COMBAT_TAB);
+            hint("Escolha uma subaba.");
             endPage();
         }
 
@@ -965,8 +954,11 @@ public final class Menu {
             tab = index;
             lastTab = index;
             if (Config.menuTab != index) { Config.menuTab = index; markDirty(); }
-            pages.makeCurrent(boxes[index]);
+            shown = index == COMBAT_TAB ? SUB0 + Config.combatSub : index;
+            pages.makeCurrent(boxes[shown]);
             for (int i = 0; i < TABS.length; i++) tabButtons[i].setToggled(i == index);
+            for (int p = 0; p < SUBS.length; p++)
+                for (int i = 0; i < SUBS.length; i++) if (subButtons[p][i] != null) subButtons[p][i].setToggled(i == Config.combatSub);
         }
 
         private static String startLabel(boolean active) {
@@ -1046,6 +1038,7 @@ public final class Menu {
                 } catch (Throwable t) { Hooks.report(SLOT, "menu sync", t); }
             }
             syncChips();
+            syncCombatStatus();
             long nowMs = System.currentTimeMillis();
             for (int i = 0; i < resets.size(); i++) {
                 Reset r = resets.get(i);
@@ -1058,19 +1051,229 @@ public final class Menu {
             }
         }
 
+        /** Live indicators at the top of each Combate sub-page (4 Hz, cheap). */
+        private void syncCombatStatus() {
+            if (tab != COMBAT_TAB) return;
+            long now = System.currentTimeMillis();
+            if (now - statusAt < 250) return;
+            statusAt = now;
+            int sub = Config.combatSub;
+            FormLabel l = subStatus[sub];
+            if (l == null) return;
+            String text;
+            try { text = soloassist.FightStatus.subPage(sub); } catch (Throwable t) { Hooks.report(SLOT, "menu status", t); text = ""; }
+            l.setText(text == null ? "" : text, inner);
+        }
+
+        private void selectSub(int sub) {
+            if (sub < 0 || sub >= SUBS.length) sub = 0;
+            if (Config.combatSub != sub) { Config.combatSub = sub; markDirty(); }
+            statusAt = 0;
+            selectTab(COMBAT_TAB);
+        }
+
+        /** Row of sub-tab buttons + live status line, at the top of every Combate sub-page. */
+        private void subPage(int sub) {
+            page(SUB0 + sub);
+            int bw = (inner - (SUBS.length - 1) * 2) / SUBS.length;
+            for (int i = 0; i < SUBS.length; i++) {
+                final int target = i;
+                FormTextButtonToggle b = pg.addComponent(new FormTextButtonToggle(SUBS[i], 8 + i * (bw + 2), y, bw,
+                        FormInputSize.SIZE_20, ButtonColor.BASE));
+                b.onToggled(new FormEventListener<FormInputEvent<FormTextButtonToggle>>() {
+                    public void onEvent(FormInputEvent<FormTextButtonToggle> e) { selectSub(target); }
+                });
+                subButtons[sub][i] = b;
+            }
+            y += 26;
+            subStatus[sub] = pg.addComponent(new FormLabel("", new FontOptions(12).color(Settings.UI.highlightTextColor),
+                    FormLabel.ALIGN_LEFT, 8, y, inner));
+            y += 46;
+        }
+
+        private void keyHint(int... binds) {
+            StringBuilder sb = new StringBuilder("Atalhos: ");
+            for (int i = 0; i < binds.length; i++) {
+                if (i > 0) sb.append(" | ");
+                Keys.Bind b = Keys.BINDS[binds[i]];
+                sb.append(b.label.replace("Combate: ", "")).append(" = ").append(b.keyName());
+            }
+            hint(sb.append(" (troque na aba Atalhos)").toString());
+        }
+
+        private void buildCombatAim() {
+            subPage(0);
+            header("Aimbot");
+            check("aimAssist", "Aimbot (mira automatica)",
+                    "Com a mira ativa (tecla de mirar segurada ou ligada) e uma arma na mao, o ataque vai para o alvo escolhido.");
+            pick("aimMode", "Como ativar a mira", new String[] {"Segurar a tecla", "Ligar / desligar"}, Config.AIM_MODE_HOLD, null);
+            check("aimSilent", "Mira silenciosa",
+                    "Ligada: so o ataque vai para o alvo; o cursor e a camera nao se mexem. Desligada: o ponto de ataque desliza "
+                            + "ate o alvo com a suavizacao abaixo (o cursor do sistema tambem nao se mexe: o jogo nao oferece isso).");
+            slider("aimSmooth", "Suavizacao (sem mira silenciosa)", 0, 95, "%");
+            slider("aimStrength", "Forca da mira", 0, 100, "%");
+            check("aimLead", "Prever o movimento do alvo",
+                    "Usa a velocidade real do projetil da arma e a velocidade do alvo (previsao do proprio jogo, iterada).");
+            header("Campo de visao (FOV)");
+            pick("aimFovMode", "Formato do FOV", new String[] {"Raio em volta do cursor", "Cone a partir de voce"}, Config.FOV_RADIUS,
+                    "Raio: inimigos ate X px do cursor. Cone: inimigos dentro de um angulo em volta da direcao voce -> cursor.");
+            slider("aimRadius", "Raio em volta do cursor", 20, 400, " px");
+            slider("aimFovDeg", "Meia-abertura do cone", 5, 180, " graus");
+            check("aimRing", "Mostrar o FOV", null);
+            header("Selecao de alvo");
+            pick("aimPriority", "Prioridade de alvo", soloassist.auto.FightTargets.MODE_NAMES, 0,
+                    "Maior ameaca: dano que o inimigo pode causar, distancia, se esta vindo ate voce e se acabou de te acertar. "
+                            + "Tipo: usa a escolha abaixo.");
+            pick("aimTypeFirst", "Tipo primeiro", new String[] {"Chefes", "Atiradores (lancaram projeteis)", "Mais rapidos", "Mais fortes (vida maxima)"},
+                    Config.TYPE_BOSS, null);
+            check("summonFocus", "Invocacoes focam o alvo travado", null);
+            keyHint(Keys.AIM_TOGGLE, Keys.SILENT_AIM, Keys.TARGET_LOCK, Keys.TARGET_CYCLE, Keys.PRIORITY_CYCLE);
+            resetButton();
+            endPage();
+        }
+
+        private void buildCombatAttack() {
+            subPage(1);
+            hint("Tudo nesta subaba precisa da chave geral da Automacao. Os ataques passam pelo caminho normal do jogo: "
+                    + "respeitam recarga, velocidade de ataque, mana e municao.");
+            header("Triggerbot");
+            check("fightTrigger", "Atacar quando o cursor estiver sobre um inimigo",
+                    "So ataca se o cursor estiver dentro da caixa do inimigo, ele estiver ao alcance da arma e houver linha de tiro.");
+            check("triggerNeedKey", "... so com a mira ativa", null);
+            slider("triggerDelayMs", "Atraso extra", 0, 500, " ms");
+            header("Seguranca");
+            check("avoidNpcFire", "Nao atacar com NPC ou animal na frente",
+                    "Ataques automaticos (triggerbot, kill aura, auto combate, ataque com a tecla de mirar e a escolha de alvo do aimbot) "
+                            + "esperam quando um morador, viajante ou animal esta entre voce e o alvo. "
+                            + "No auto combate o personagem da um passo para o lado para liberar a linha. Invocacoes, mascotes e montarias nao contam.");
+            header("Kill aura");
+            check("fightAura", "Atacar sozinho inimigos ao alcance da arma",
+                    "Escolhe o alvo pela prioridade abaixo e mira nele (mira silenciosa). Seu clique tem prioridade.");
+            check("auraNeedKey", "... so com a mira ativa", null);
+            slider("auraRange", "Alcance (0 = alcance da arma)", 0, 800, " px");
+            pick("auraPriority", "Prioridade da aura", soloassist.auto.FightTargets.MODE_NAMES, 0, null);
+            header("Auto combate");
+            check("fightAuto", "Combate automatico (anda, ataca e troca de alvo)",
+                    "Vai ate o inimigo, ataca, mantem distancia com arma a distancia e troca de alvo. Para ao mexer no teclado "
+                            + "ou mouse por um instante (seu movimento sempre vence). A distancia e contada sempre a partir de voce: "
+                            + "nao ha ponto fixo nem volta ao lugar onde foi ligado.");
+            slider("autoCombatTiles", "Distancia para notar inimigos", 3, 40, " blocos");
+            check("showAutoRange", "Mostrar o alcance do auto combate",
+                    "Circulo em volta de voce com a distancia em que o auto combate nota inimigos (conta a borda do inimigo). "
+                            + "So aparece com o auto combate ligado.");
+            check("autoSwitchTarget", "Trocar para um alvo bem melhor no meio da luta", null);
+            header("Arma");
+            check("autoBestWeapon", "Auto weapon: arma por alcance (curto, medio, longo)", null);
+            check("fightWeaponContext", "... com chefe por perto, a arma de maior DPS", null);
+            slider("weaponShortPx", "Alcance curto ate", 30, 300, " px");
+            slider("weaponMediumPx", "Alcance medio ate", 70, 700, " px");
+            check("aimAutoAttack", "Atacar enquanto a tecla de mirar esta segurada", "Tem prioridade sobre aura e auto combate.");
+            pick("reactionMode", "Tempo de reacao", new String[] {"Instantaneo", "Humanizado"}, Config.REACT_INSTANT, null);
+            keyHint(Keys.TRIGGER, Keys.AURA, Keys.AUTO_COMBAT, Keys.AUTO_WEAPON, Keys.BEST_WEAPON);
+            resetButton();
+            endPage();
+        }
+
+        private void buildCombatMovement() {
+            subPage(2);
+            hint("Movimento simulado por teclas (nunca teleporte). Suas teclas de movimento sempre vencem.");
+            header("Auto dodge");
+            check("autoEvade", "Esquivar de projeteis inimigos", null);
+            check("dodgeAreas", "... sair de areas de dano e de ataques de chefe previstos", null);
+            check("dodgeMelee", "... sair do caminho de inimigos avancando", null);
+            slider("dodgeLookMs", "Olhar a frente", 200, 1500, " ms");
+            check("showMoveIntent", "Mostrar para onde o movimento automatico esta indo",
+                    "Seta das teclas seguradas, rota, ponto de destino e o motivo (auto combate, kite, esquiva, fuga, modos autonomos), "
+                            + "mais o raio do auto combate.");
+            header("Auto kite");
+            check("fightKite", "Manter distancia com arma a distancia",
+                    "Abaixo do minimo recua; no auto combate tambem se aproxima acima do maximo.");
+            slider("kiteMinTiles", "Distancia minima", 1, 10, " blocos");
+            slider("kiteMaxTiles", "Distancia maxima", 2, 16, " blocos");
+            check("kiteStrafe", "Andar de lado dentro da faixa", null);
+            keyHint(Keys.DODGE, Keys.KITE);
+            resetButton();
+            endPage();
+        }
+
+        private void buildCombatDefense() {
+            subPage(3);
+            header("Auto escape");
+            check("fightEscape", "Fugir de situacoes perigosas",
+                    "Com vida baixa ou perigo alto, corre para longe dos inimigos e projeteis (sem entrar em parede). "
+                            + "As pocoes e a reacao de emergencia continuam agindo.");
+            percent("escapeHealth", "Vida abaixo de", 5, 80);
+            slider("escapeDanger", "ou perigo acima de", 10, 100, "");
+            slider("escapeTiles", "Correr ate", 3, 20, " blocos");
+            header("Auto heal");
+            check("autoPotion", "Beber pocao de vida", null);
+            percent("potionHealth", "Vida abaixo de", 5, 90);
+            check("healPredict", "Prever dano a caminho", "Bebe antes se os projeteis e ataques a caminho levariam a vida abaixo do limite.");
+            check("autoMana", "Beber pocao de mana", null);
+            percent("manaThreshold", "Mana abaixo de", 5, 90);
+            header("Auto buff");
+            check("autoBuffPotions", "Pocoes de efeito em combate",
+                    "O jogo bebe TODAS as pocoes de efeito pendentes de uma vez; nao da para escolher uma.");
+            check("buffBossOnly", "... so com um chefe por perto", null);
+            slider("buffMinEnemies", "... com pelo menos", 1, 10, " inimigos");
+            header("Emergencia");
+            check("defEmergency", "Habilidade do conjunto / acessorio com vida baixa", null);
+            percent("defEmergencyHealth", "Vida abaixo de", 5, 80);
+            keyHint(Keys.ESCAPE, Keys.AUTO_HEAL, Keys.AUTO_BUFF);
+            resetButton();
+            endPage();
+        }
+
+        private void buildCombatVisuals() {
+            subPage(4);
+            hint("Independe da chave do ESP geral.");
+            header("Projectile ESP");
+            check("espProjectiles", "Projeteis inimigos vindo em sua direcao", null);
+            check("projTrajectory", "Linha da trajetoria (ate o fim do alcance)", null);
+            check("projImpact", "Marcar onde vao passar mais perto de voce", null);
+            header("Danger zone ESP");
+            check("espGroundAreas", "Areas de dano ativas", null);
+            check("dangerTelegraphs", "Ataques previstos (chefes, investidas)", null);
+            header("Combat ESP");
+            check("combatEsp", "Dados ao lado dos inimigos", null);
+            check("showMoveIntent", "Destino do movimento automatico", null);
+            check("cespHp", "Vida", null);
+            check("cespDist", "Distancia", null);
+            check("cespArmor", "Armadura e resistencia", null);
+            check("cespThreat", "Ameaca", null);
+            slider("combatEspCount", "Inimigos com dados", 1, 20, "");
+            keyHint(Keys.PROJ_ESP, Keys.DANGER_ESP, Keys.COMBAT_ESP);
+            resetButton();
+            endPage();
+        }
+
+        private void buildCombatBosses() {
+            subPage(5);
+            header("Boss assist");
+            check("bossAssist", "Reconhecer fases e ataques de chefes",
+                    "Fase pela vida e pelo estado do chefe; ataques conhecidos viram avisos no chao e alimentam a esquiva.");
+            check("bossAnnounce", "Anunciar fase nova e ataque no chat", null);
+            check("bossFocus", "Aura e auto combate preferem o chefe", null);
+            check("bossHud", "Fase e proximo ataque no painel de luta", null);
+            check("bossPanel", "Painel de luta (vida do chefe, DPS, tempo para matar)", null);
+            keyHint(Keys.BOSS_ASSIST);
+            resetButton();
+            endPage();
+        }
+
         private void tooltips() {
             String tip = null;
             for (int i = 0; tip == null && i < bools.size(); i++) {
                 Bool b = bools.get(i);
-                if (b.tip != null && b.page == tab && b.box.isHovering()) tip = b.tip;
+                if (b.tip != null && b.page == shown && b.box.isHovering()) tip = b.tip;
             }
             for (int i = 0; tip == null && i < picks.size(); i++) {
                 Pick p = picks.get(i);
-                if (p.tip != null && p.page == tab && p.dd.isHovering()) tip = p.tip;
+                if (p.tip != null && p.page == shown && p.dd.isHovering()) tip = p.tip;
             }
             for (int i = 0; tip == null && i < tips.size(); i++) {
                 Tip t = tips.get(i);
-                if (t.page == tab && t.b.isHovering()) tip = t.tip;
+                if (t.page == shown && t.b.isHovering()) tip = t.tip;
             }
             if (tip != null) GameTooltipManager.addTooltip(new StringTooltips(tip, TIP_W), TooltipLocation.FORM_FOCUS);
         }

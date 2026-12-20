@@ -2,8 +2,8 @@
 # Opcoes de inicializacao do Necesse na Steam:  ~/Documents/NecesseAssistant/steam-launch.sh %command%
 # Sobe o jogo normalmente e, em segundo plano, injeta o Solo Assist assim que o cliente termina de iniciar.
 DIR="$(cd "$(dirname "$0")" && pwd)"
-JDK=/opt/homebrew/opt/openjdk@17/bin
-LOG="$HOME/Library/Application Support/Necesse/latest-log.txt"
+source "$DIR/env.sh"
+LOG="$NECESSE_LOG"
 [ -f "$DIR/build/SoloAssist.jar" ] || "$DIR/build.sh" >/dev/null 2>&1
 (
   START=$(date +%s)

@@ -1,63 +1,83 @@
 package soloassist.auto;
 
-import necesse.entity.mobs.Mob;
 import necesse.entity.mobs.PlayerMob;
-import necesse.entity.projectile.Projectile;
 import necesse.level.gameObject.GameObject;
 import necesse.level.maps.Level;
 import soloassist.Config;
 import soloassist.Ctx;
 import soloassist.Keys;
+import soloassist.util.ThreatMath;
 
 /**
- * Auto-evade: steps sideways out of the path of hostile projectiles that would hit the player. Uses its own
- * movement layer in InputFake, so it also works during autonomous modes. Real movement keys always win.
- * Client thread only.
+ * Auto-evade: steps out of the way of what FightThreats predicts will hit the player: sideways from hostile
+ * projectiles, out of hostile hit areas and boss telegraphs (Config.dodgeAreas) and sideways from mobs charging in
+ * (Config.dodgeMelee). Uses its own movement layer in InputFake, so it also works during autonomous modes. Real
+ * movement keys always win; never with strict server authority. Client thread only.
  */
 public final class Evade {
-    private static final float MAX_T = 2.8f;   // look-ahead in 250 ms units (~0.7 s)
-    private static final float HIT_RADIUS = 30f;
-
     private static long threatSince;
     private static int threatDelay;
+    private static boolean active;
 
     private Evade() {}
 
+    public static void onLeftWorld() { threatSince = 0; threatDelay = 0; active = false; }
+
+    /** True while a dodge step is being applied this tick. */
+    public static boolean active() { return active; }
+
     public static void tick(Ctx c) {
-        if (!Config.autoEvade || Act.inMenu(c) || Keys.userMoving() || Act.paralyzed(c.me) || c.client.hasStrictServerAuthority()) return;
-        PlayerMob me = c.me;
-        float bestT = Float.MAX_VALUE, bnx = 0, bny = 0;
-        for (Projectile p : c.level.entityManager.projectiles) {
-            if (p == null || p.removed() || !p.canHitMobs) continue;
-            Mob o = p.getOwner();
-            if (o == null || o == me || !o.isHostile) continue;
-            float vx = p.dx * p.speed, vy = p.dy * p.speed;
-            float v2 = vx * vx + vy * vy;
-            if (v2 < 1f) continue;
-            float rx = me.x - p.x, ry = me.y - p.y;
-            float t = (rx * vx + ry * vy) / v2;
-            if (t <= 0f || t > MAX_T) continue;
-            if (p.distance - p.traveledDistance < Math.sqrt(v2) * t - HIT_RADIUS) continue; // dies before arriving
-            float cx = rx - vx * t, cy = ry - vy * t; // offset from the flight line at closest approach
-            float miss = (float) Math.sqrt(cx * cx + cy * cy);
-            if (miss > HIT_RADIUS + p.getWidth() / 2f) continue;
-            if (t < bestT) {
-                bestT = t;
-                float len = (float) Math.sqrt(v2);
-                float nx = -vy / len, ny = vx / len;       // perpendicular to the flight
-                if (nx * cx + ny * cy < 0f) { nx = -nx; ny = -ny; } // towards the side we are already on
-                bnx = nx;
-                bny = ny;
-            }
+        active = false;
+        if (!Config.autoEvade || Act.inMenu(c) || Keys.userMoving() || Act.paralyzed(c.me) || c.client.hasStrictServerAuthority()) {
+            threatSince = 0; // a threat seen before the pause must not fire instantly when it ends
+            return;
         }
-        if (bestT == Float.MAX_VALUE) { threatSince = 0; return; }
+        PlayerMob me = c.me;
+        FightThreats.Threat best = null;
+        for (int i = 0, n = FightThreats.count(); i < n; i++) {
+            FightThreats.Threat t = FightThreats.get(i);
+            if (t == null || !t.onCourse) continue;
+            if ((t.kind == FightThreats.AREA || t.kind == FightThreats.TELEGRAPH) && !Config.dodgeAreas) continue;
+            if (t.kind == FightThreats.MELEE && !Config.dodgeMelee) continue;
+            if (best == null || t.tHit < best.tHit) best = t;
+        }
+        if (best == null) { threatSince = 0; return; }
         long now = System.currentTimeMillis();
         if (threatSince == 0) { threatSince = now; threatDelay = Reaction.dodgeMs(); }
         if (now - threatSince < threatDelay) return; // humanized: the eyes need a moment before the legs move
-        int dx = bnx > 0.38f ? 1 : (bnx < -0.38f ? -1 : 0);
-        int dy = bny > 0.38f ? 1 : (bny < -0.38f ? -1 : 0);
-        if (blocked(c.level, me, dx, dy)) { dx = -dx; dy = -dy; if (blocked(c.level, me, dx, dy)) return; }
-        if (dx != 0 || dy != 0) InputFake.evade(dx, dy);
+        float nx, ny;
+        if (best.kind == FightThreats.AREA || best.kind == FightThreats.TELEGRAPH) {
+            nx = ThreatMath.exitX(best.x, best.y, me.x, me.y); // straight away from the centre = nearest way out
+            ny = ThreatMath.exitY(best.x, best.y, me.x, me.y);
+        } else {
+            float len = (float) Math.sqrt(best.vx * best.vx + best.vy * best.vy);
+            if (len < 1e-3f) return;
+            nx = -best.vy / len;
+            ny = best.vx / len; // perpendicular to the flight / charge
+            float t = Math.max(0f, ThreatMath.closestTime(best.x, best.y, best.vx, best.vy, me.x, me.y));
+            float cx = me.x - (best.x + best.vx * t), cy = me.y - (best.y + best.vy * t);
+            if (nx * cx + ny * cy < 0f) { nx = -nx; ny = -ny; } // towards the side we are already on
+        }
+        int dx = ThreatMath.quant(nx), dy = ThreatMath.quant(ny);
+        if (dx == 0 && dy == 0) return;
+        if (blocked(c.level, me, dx, dy)) {
+            if (best.kind == FightThreats.AREA || best.kind == FightThreats.TELEGRAPH) {
+                // try the two sideways diagonals before giving up (walking back into the zone helps nobody)
+                int ax = dx - dy, ay = dy + dx, bx = dx + dy, by = dy - dx;
+                ax = Integer.signum(ax); ay = Integer.signum(ay); bx = Integer.signum(bx); by = Integer.signum(by);
+                if (!blocked(c.level, me, ax, ay)) { dx = ax; dy = ay; }
+                else if (!blocked(c.level, me, bx, by)) { dx = bx; dy = by; }
+                else return;
+            } else {
+                dx = -dx; dy = -dy;
+                if (blocked(c.level, me, dx, dy)) return;
+            }
+        }
+        InputFake.evade(dx, dy);
+        MoveIntent.dir("Auto esquiva", me, dx, dy, 56f, best.kind == FightThreats.PROJECTILE ? "saindo da linha do projetil"
+                : best.kind == FightThreats.MELEE ? "saindo do caminho da investida"
+                : best.label != null ? "saindo da area: " + best.label : "saindo da area de dano");
+        active = true;
     }
 
     /** True when one step (32 px) in this direction runs into a solid tile or object. */

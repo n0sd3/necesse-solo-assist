@@ -5,6 +5,7 @@ import soloassist.auto.Autonomous;
 import soloassist.auto.Combat;
 import soloassist.auto.Defense;
 import soloassist.auto.Evade;
+import soloassist.auto.FightCore;
 import soloassist.auto.Fishing;
 import soloassist.auto.Gather;
 import soloassist.auto.InputFake;
@@ -26,6 +27,8 @@ public final class Automation {
         if (!Act.canAct(c)) { idle(c, null); return; }
 
         try { Evade.tick(c); } catch (Throwable t) { Hooks.report(20, "evade", t); }
+        // escape overrides the dodge step and must act before Autonomous stops itself on low health
+        try { FightCore.escapeTick(c); } catch (Throwable t) { Hooks.report(30, "fuga", t); }
         try { Fishing.tick(c); } catch (Throwable t) { Hooks.report(13, "pesca", t); }
         try { Potions.tick(c); } catch (Throwable t) { Hooks.report(11, "pocoes", t); }
         try { Defense.tick(c); } catch (Throwable t) { Hooks.report(21, "defesa", t); }
@@ -37,7 +40,10 @@ public final class Automation {
             Hooks.report(16, "autonomo", t);
             Autonomous.stop(c, "erro interno");
         }
-        if (Autonomous.isActive()) return;
+        if (Autonomous.isActive()) {
+            try { FightCore.yieldInput(); InputFake.release(InputFake.COMBAT); } catch (Throwable t) { Hooks.report(29, "combate avancado", t); }
+            return;
+        }
         // Key-held helpers never run under a menu or together with an autonomous mode.
         if (Act.inMenu(c) || Act.paralyzed(c.me)) {
             InputFake.release(InputFake.GATHER);
@@ -46,6 +52,8 @@ public final class Automation {
         }
         try { Gather.tick(c); } catch (Throwable t) { Hooks.report(14, "coleta", t); InputFake.release(InputFake.GATHER); }
         try { Combat.tick(c); } catch (Throwable t) { Hooks.report(15, "combate", t); InputFake.release(InputFake.COMBAT); }
+        // the hold-key auto attack (Combat) is the user's explicit request and wins; FightCore yields to it
+        try { if (!Combat.engaged()) FightCore.tick(c); else FightCore.yieldInput(); } catch (Throwable t) { Hooks.report(29, "combate avancado", t); InputFake.release(InputFake.COMBAT); }
     }
 
     /** Nothing may act: autonomous modes stop for good (with a reason) or just let go of the input (pause). */
@@ -72,5 +80,7 @@ public final class Automation {
         try { Defense.onLeftWorld(); } catch (Throwable t) { Hooks.report(21, "defesa", t); }
         try { Torch.onLeftWorld(); } catch (Throwable t) { Hooks.report(23, "tochas", t); }
         try { Combat.onLeftWorld(); } catch (Throwable t) { Hooks.report(15, "combate", t); }
+        try { FightCore.onLeftWorld(); } catch (Throwable t) { Hooks.report(29, "combate avancado", t); }
+        try { Evade.onLeftWorld(); } catch (Throwable t) { Hooks.report(20, "esquiva", t); }
     }
 }

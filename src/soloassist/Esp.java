@@ -212,13 +212,19 @@ public final class Esp {
             for (int i = 0; i < shownCount; i++) {
                 drawMob(shown[i], shownCat[i], cam, detail, shownDist[i], labelCut, mx, my);
             }
+        } catch (Throwable t) {
+            Hooks.report(5, "esp mobs", t); // keep the other passes alive
         } finally {
             for (int i = 0; i < shownCount; i++) shown[i] = null;
             shownCount = 0;
         }
 
-        if (Config.espPickups) drawPickups(c, view, rangeSq * 0.25f, detail);
-        if (Config.espProjectiles) drawProjectiles(c, view, rangeSq, detail);
+        if (Config.espPickups) {
+            try { drawPickups(c, view, rangeSq * 0.25f, detail); } catch (Throwable t) { Hooks.report(5, "esp itens", t); }
+        }
+        if (Config.espProjectiles) {
+            try { drawProjectiles(c, view, rangeSq, detail); } catch (Throwable t) { Hooks.report(5, "esp projeteis", t); }
+        }
         if (Config.espGroundAreas) {
             try { drawAreas(c, view); } catch (Throwable t) { Hooks.report(5, "esp areas", t); }
         }
@@ -560,7 +566,11 @@ public final class Esp {
 
     private static String mobName(Mob m) {
         int id = m.getID();
-        if (id < 0) return m.getDisplayName();
+        // humans (settlers, traders...) have a per-instance name: the per-type cache would show the first one seen
+        if (id < 0 || m instanceof necesse.entity.mobs.friendly.human.HumanMob) {
+            String n = m.getDisplayName();
+            return n == null ? "?" : n;
+        }
         if (id >= mobNames.length) {
             String[] grown = new String[Math.max(id + 64, mobNames.length * 2)];
             System.arraycopy(mobNames, 0, grown, 0, mobNames.length);

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import necesse.engine.util.GameUtils;
 import necesse.entity.mobs.Mob;
 import necesse.entity.mobs.PlayerMob;
+import soloassist.auto.FightBosses;
 import soloassist.ui.Panels;
 
 /**
@@ -104,6 +105,12 @@ public final class CombatPanel {
         add("Tempo ate a morte", "~" + eta, 0);
         int taken = Dps.taken(c.client);
         if (taken > 0) add("Recebido", GameUtils.formatNumber((long) taken) + "/s", 3);
+        if (Config.bossAssist && Config.bossHud && FightBosses.boss() == boss) {
+            String phase = FightBosses.phaseName();
+            if (phase != null) add("Fase", phase, 5);
+            String hint = FightBosses.attackHint();
+            add("Proximo ataque", hint != null ? hint : "-", hint != null ? 3 : 1);
+        }
     }
 
     private static void summaryRows() {

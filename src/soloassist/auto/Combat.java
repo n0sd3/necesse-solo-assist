@@ -103,6 +103,9 @@ public final class Combat {
         fire(c, true);
     }
 
+    /** True while the hold-key auto attack owns the attack (FightCore yields to it). */
+    public static boolean engaged() { return holdActive; }
+
     public static int reactionMs(PlayerMob me) {
         return Reaction.attackMs();
     }
@@ -246,6 +249,81 @@ public final class Combat {
         return true;
     }
 
+    /**
+     * One step of attacking at a level point (the cursor) for {@code owner} without a forced aim: the aim assist may
+     * still redirect it. Same click / held button / charge rules as attack(). Never moves.
+     * @return false when the held weapon cannot be used now.
+     */
+    public static boolean attackPoint(Ctx c, int owner, int x, int y) {
+        PlayerMob me = c.me;
+        InventoryItem held = Act.heldItem(me);
+        if (!isWeapon(held) || !canUse(me, held)) return false;
+        if (!InputFake.claim(owner)) return true; // another owner holds the input right now: wait
+        InputFake.clearAim(owner);
+        AttackHandler h = me.getAttackHandler();
+        if (h != null) {
+            if (!h.isFromInteract()) holdButton(me, owner, h);
+            return true;
+        }
+        if (me.constantAttack && buttonRested(owner)) {
+            InputFake.mouse1(owner, true);
+            return true;
+        }
+        InputFake.mouse1(owner, false);
+        if (buttonRested(owner) && Act.readyToAttack(me) && Act.attackAt(me, x, y)) afterAttackStarted(me, owner);
+        return true;
+    }
+
+    /** Edge distance (hit box centre distance minus half its larger side) from the player to a mob, level px. */
+    public static double edgeDistance(PlayerMob me, Mob m) {
+        Rectangle hb = m.getHitBox();
+        float dx = hb.x + hb.width / 2f - me.x, dy = hb.y + hb.height / 2f - me.y;
+        return Math.sqrt(dx * dx + dy * dy) - Math.max(hb.width, hb.height) / 2.0;
+    }
+
+    /** Reach in level px of any weapon item (0 for non weapons). */
+    public static int reachOf(InventoryItem ii) {
+        return reach(ii);
+    }
+
+    /** A ranged weapon is held (anything past the short range class: bows, guns, staffs, throwables). */
+    public static boolean holdingRanged(Ctx c) {
+        InventoryItem held = Act.heldItem(c.me);
+        return isWeapon(held) && (held.item instanceof ProjectileToolItem || tierOf(held) != TIER_SHORT);
+    }
+
+    /**
+     * autoWeapon with context: with Config.fightWeaponContext and a boss close by, the strongest weapon on the
+     * hotbar (DPS) instead of the range class choice. Same swap cooldown and mid-swing rules.
+     * @return true when the selected slot changed.
+     */
+    public static boolean autoWeaponContext(Ctx c, Mob target, boolean enabled, int owner) {
+        if (!enabled || target == null) return false;
+        if (Config.fightWeaponContext && bossClose(c, target)) {
+            PlayerMob me = c.me;
+            if (me.hotbarLocked || ticks - lastSwapTick < SWAP_COOLDOWN_TICKS) return false;
+            int slot = bestWeaponSlot(c);
+            if (slot == -1 || slot == me.getSelectedSlot()) return false;
+            if (!Act.readyToAttack(me)) { InputFake.mouse1(owner, false); return false; }
+            if (!Act.selectHotbar(me, slot)) return false;
+            me.constantAttack = false;
+            lastSwapTick = ticks;
+            return true;
+        }
+        return autoWeapon(c, target, true, owner);
+    }
+
+    private static final float BOSS_CONTEXT_PX = 25 * 32f;
+
+    private static boolean bossClose(Ctx c, Mob target) {
+        if (target.isBoss()) return true;
+        Mob b = FightBosses.boss();
+        if (b == null) b = Act.bossNearby(c.me);
+        if (b == null || b.removed()) return false;
+        float dx = b.x - c.me.x, dy = b.y - c.me.y;
+        return dx * dx + dy * dy <= BOSS_CONTEXT_PX * BOSS_CONTEXT_PX;
+    }
+
     public static void onLeftWorld() {
         holdActive = false;
         armed = false;
@@ -266,6 +344,7 @@ public final class Combat {
      */
     public static boolean clearShot(PlayerMob me, Mob target) {
         if (!ChaserAINode.hasLineOfSightToTarget(me, target)) return false;
+        if (Config.avoidNpcFire && npcInLine(me, target) != null) return false;
         InventoryItem held = Act.heldItem(me);
         if (held == null || !(held.item instanceof ProjectileToolItem)) return true;
         Rectangle hb = target.getHitBox();
@@ -278,6 +357,64 @@ public final class Combat {
         return !me.getLevel().collides(new LineHitbox(new Line2D.Float(me.x, me.y, ex, ey), SHOT_WIDTH),
                 new CollisionFilter().projectileCollision());
     }
+
+    /** Extra width (px, each side) of the attack line when looking for friendly mobs standing in it. */
+    private static final int NPC_MARGIN = 6;
+
+    /**
+     * A non-hostile mob (settler, villager, traveller, animal...) standing between the player and the target, or
+     * null. Summons, pets and mounts (anyone's) are ignored: they are always around and are not hit by your attacks.
+     * Only mobs closer than the target count. Cached per target for one game tick (clearShot calls it per candidate).
+     */
+    public static Mob npcInLine(PlayerMob me, Mob target) {
+        if (target == null) return null;
+        long tick = System.nanoTime() / 50000000L;
+        int id = target.getUniqueID();
+        int slot = (id & 0x7fffffff) % NPC_CACHE;
+        if (npcTick[slot] == tick && npcId[slot] == id && npcMeX[slot] == me.x && npcMeY[slot] == me.y) return npcHit[slot];
+        Mob r = npcInLineScan(me, target);
+        npcTick[slot] = tick; npcId[slot] = id; npcMeX[slot] = me.x; npcMeY[slot] = me.y; npcHit[slot] = r;
+        return r;
+    }
+
+    private static final int NPC_CACHE = 32;
+    private static final long[] npcTick = new long[NPC_CACHE];
+    private static final int[] npcId = new int[NPC_CACHE];
+    private static final float[] npcMeX = new float[NPC_CACHE], npcMeY = new float[NPC_CACHE];
+    private static final Mob[] npcHit = new Mob[NPC_CACHE];
+
+    /** Drops cached mob references (world exit). */
+    public static void clearNpcCache() {
+        for (int i = 0; i < NPC_CACHE; i++) { npcHit[i] = null; npcTick[i] = 0; }
+    }
+
+    private static Mob npcInLineScan(PlayerMob me, Mob target) {
+        Rectangle thb = target.getHitBox();
+        float tx = thb.x + thb.width / 2f, ty = thb.y + thb.height / 2f;
+        float dx = tx - me.x, dy = ty - me.y;
+        float distSq = dx * dx + dy * dy;
+        if (distSq < 1f) return null;
+        float len = (float) Math.sqrt(distSq);
+        Mob mount = me.getMount();
+        Mob found = null;
+        float foundSq = Float.MAX_VALUE;
+        for (Mob m : me.getLevel().entityManager.mobs) {
+            if (m == null || m == me || m == target || m == mount || m.isHostile || m.removed() || !m.isVisible()) continue;
+            float mx = m.x - me.x, my = m.y - me.y;
+            float mSq = mx * mx + my * my;
+            if (mSq >= distSq || mx * dx + my * dy <= 0f) continue; // behind the target or behind the player
+            if (Math.abs(mx * dy - my * dx) / len > 80f) continue;  // far off the line: no hit box needed
+            if (m.isSummoned || m.getRider() != null) continue;
+            try { if (m.getFollowingMob() != null) continue; } catch (Throwable t) { /* no follow info: count it */ }
+            Rectangle r = m.getHitBox();
+            if (r == null) continue;
+            int x0 = r.x - NPC_MARGIN, y0 = r.y - NPC_MARGIN, w = r.width + 2 * NPC_MARGIN, h = r.height + 2 * NPC_MARGIN;
+            if (!soloassist.util.FightMath.segmentHitsRect(me.x, me.y, tx, ty, x0, y0, w, h)) continue;
+            if (mSq < foundSq) { found = m; foundSq = mSq; }
+        }
+        return found;
+    }
+
 
     // ------------------------------------------------------------------ short / medium / long range weapon choice
 
@@ -426,8 +563,16 @@ public final class Combat {
         InputFake.mouse1(owner, true);
     }
 
+    /** Inside the held weapon's reach (edge distance), ignoring walls and NPCs in the line. */
+    public static boolean inRawReach(PlayerMob me, Mob target) {
+        if (target == null) return false;
+        InventoryItem held = Act.heldItem(me);
+        if (!isWeapon(held) || !validTarget(me, target) || !canUse(me, held)) return false;
+        return edgeDistance(me, target) <= reach(held);
+    }
+
     /** The same rule attack() applies before it swings: inside the weapon's reach and with line of sight. */
-    private static boolean inReach(PlayerMob me, Mob target) {
+    public static boolean inReach(PlayerMob me, Mob target) {
         if (target == null) return false;
         InventoryItem held = Act.heldItem(me);
         if (!isWeapon(held) || !validTarget(me, target) || !canUse(me, held)) return false;

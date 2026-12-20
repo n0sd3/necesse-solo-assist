@@ -40,7 +40,10 @@ public final class Keys {
 
     public static final int MENU = 0, ESP = 1, RADAR = 2, PANEL = 3, AUTOMATION = 4, COLONY = 5, AIM_TOGGLE = 6,
             AUTONOMOUS = 7, BEST_WEAPON = 8, QUICK_STACK = 9, SORT_INV = 10, AIM_HOLD = 11, GATHER_HOLD = 12, PANIC = 13,
-            TARGET_LOCK = 14, TARGET_CYCLE = 15, MARKER = 16;
+            TARGET_LOCK = 14, TARGET_CYCLE = 15, MARKER = 16,
+            SILENT_AIM = 17, TRIGGER = 18, AURA = 19, AUTO_COMBAT = 20, DODGE = 21, KITE = 22, ESCAPE = 23, AUTO_HEAL = 24,
+            AUTO_BUFF = 25, AUTO_WEAPON = 26, BOSS_ASSIST = 27, PROJ_ESP = 28, DANGER_ESP = 29, COMBAT_ESP = 30,
+            PRIORITY_CYCLE = 31;
 
     public static final Bind[] BINDS = {
             new Bind(MENU, "keyMenu", "Abrir menu", ACTION),
@@ -60,6 +63,21 @@ public final class Keys {
             new Bind(TARGET_LOCK, "keyTargetLock", "Travar alvo (mirar)", ACTION),
             new Bind(TARGET_CYCLE, "keyTargetCycle", "Trocar de alvo travado", ACTION),
             new Bind(MARKER, "keyMarker", "Criar marcador no mapa", ACTION),
+            new Bind(SILENT_AIM, "keySilentAim", "Combate: mira silenciosa", TOGGLE),
+            new Bind(TRIGGER, "keyTrigger", "Combate: triggerbot", TOGGLE),
+            new Bind(AURA, "keyAura", "Combate: kill aura", TOGGLE),
+            new Bind(AUTO_COMBAT, "keyAutoCombat", "Combate: auto combate", TOGGLE),
+            new Bind(DODGE, "keyDodge", "Combate: auto esquiva", TOGGLE),
+            new Bind(KITE, "keyKite", "Combate: manter distancia (kite)", TOGGLE),
+            new Bind(ESCAPE, "keyEscape", "Combate: fuga automatica", TOGGLE),
+            new Bind(AUTO_HEAL, "keyAutoHeal", "Combate: pocao de vida automatica", TOGGLE),
+            new Bind(AUTO_BUFF, "keyAutoBuff", "Combate: pocoes de efeito", TOGGLE),
+            new Bind(AUTO_WEAPON, "keyAutoWeapon", "Combate: troca automatica de arma", TOGGLE),
+            new Bind(BOSS_ASSIST, "keyBossAssist", "Combate: assistente de chefe", TOGGLE),
+            new Bind(PROJ_ESP, "keyProjEsp", "Combate: ESP de projeteis", TOGGLE),
+            new Bind(DANGER_ESP, "keyDangerEsp", "Combate: ESP de areas de perigo", TOGGLE),
+            new Bind(COMBAT_ESP, "keyCombatEsp", "Combate: ESP de dados dos inimigos", TOGGLE),
+            new Bind(PRIORITY_CYCLE, "keyPriorityCycle", "Combate: trocar prioridade de alvo", ACTION),
     };
 
     /** True while the menu waits for a key press for a rebind: every hotkey is ignored. Set by ui/Menu. */
@@ -137,6 +155,28 @@ public final class Keys {
             case TARGET_LOCK: AimAssist.toggleLock(c); return false;
             case TARGET_CYCLE: AimAssist.cycleLock(c); return false;
             case MARKER: Markers.dropHere(c); return false;
+            case SILENT_AIM: Config.aimSilent = !Config.aimSilent; say(c, "Mira silenciosa", Config.aimSilent); return true;
+            case TRIGGER: Config.fightTrigger = !Config.fightTrigger; say(c, "Triggerbot", Config.fightTrigger); return true;
+            case AURA: Config.fightAura = !Config.fightAura; say(c, "Kill aura", Config.fightAura); return true;
+            case AUTO_COMBAT:
+                Config.fightAuto = !Config.fightAuto;
+                say(c, "Auto combate", Config.fightAuto);
+                if (Config.fightAuto) soloassist.auto.FightCore.anchorHere(c);
+                return true;
+            case DODGE: Config.autoEvade = !Config.autoEvade; say(c, "Auto esquiva", Config.autoEvade); return true;
+            case KITE: Config.fightKite = !Config.fightKite; say(c, "Manter distancia", Config.fightKite); return true;
+            case ESCAPE: Config.fightEscape = !Config.fightEscape; say(c, "Fuga automatica", Config.fightEscape); return true;
+            case AUTO_HEAL: Config.autoPotion = !Config.autoPotion; say(c, "Pocao de vida", Config.autoPotion); return true;
+            case AUTO_BUFF: Config.autoBuffPotions = !Config.autoBuffPotions; say(c, "Pocoes de efeito", Config.autoBuffPotions); return true;
+            case AUTO_WEAPON: Config.autoBestWeapon = !Config.autoBestWeapon; say(c, "Troca de arma", Config.autoBestWeapon); return true;
+            case BOSS_ASSIST: Config.bossAssist = !Config.bossAssist; say(c, "Assistente de chefe", Config.bossAssist); return true;
+            case PROJ_ESP: Config.espProjectiles = !Config.espProjectiles; say(c, "ESP de projeteis", Config.espProjectiles); return true;
+            case DANGER_ESP: Config.espGroundAreas = !Config.espGroundAreas; say(c, "ESP de perigo", Config.espGroundAreas); return true;
+            case COMBAT_ESP: Config.combatEsp = !Config.combatEsp; say(c, "ESP de combate", Config.combatEsp); return true;
+            case PRIORITY_CYCLE:
+                Config.aimPriority = (Config.aimPriority + 1) % (soloassist.auto.FightTargets.MODE_NAMES.length);
+                Hooks.chat(c, "Prioridade de alvo: " + soloassist.auto.FightTargets.MODE_NAMES[Config.aimPriority]);
+                return true;
             default: return false;
         }
     }
