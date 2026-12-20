@@ -40,7 +40,7 @@ public final class Keys {
 
     public static final int MENU = 0, ESP = 1, RADAR = 2, PANEL = 3, AUTOMATION = 4, COLONY = 5, AIM_TOGGLE = 6,
             AUTONOMOUS = 7, BEST_WEAPON = 8, QUICK_STACK = 9, SORT_INV = 10, AIM_HOLD = 11, GATHER_HOLD = 12, PANIC = 13,
-            TARGET_LOCK = 14, TARGET_CYCLE = 15;
+            TARGET_LOCK = 14, TARGET_CYCLE = 15, MARKER = 16;
 
     public static final Bind[] BINDS = {
             new Bind(MENU, "keyMenu", "Abrir menu", ACTION),
@@ -59,6 +59,7 @@ public final class Keys {
             new Bind(PANIC, "keyPanic", "PANICO (desativa tudo)", ACTION),
             new Bind(TARGET_LOCK, "keyTargetLock", "Travar alvo (mirar)", ACTION),
             new Bind(TARGET_CYCLE, "keyTargetCycle", "Trocar de alvo travado", ACTION),
+            new Bind(MARKER, "keyMarker", "Criar marcador no mapa", ACTION),
     };
 
     /** True while the menu waits for a key press for a rebind: every hotkey is ignored. Set by ui/Menu. */
@@ -135,6 +136,7 @@ public final class Keys {
             case SORT_INV: soloassist.auto.InventoryAuto.sortInventory(c, true); return false;
             case TARGET_LOCK: AimAssist.toggleLock(c); return false;
             case TARGET_CYCLE: AimAssist.cycleLock(c); return false;
+            case MARKER: Markers.dropHere(c); return false;
             default: return false;
         }
     }

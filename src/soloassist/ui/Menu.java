@@ -22,6 +22,7 @@ import necesse.gfx.forms.components.FormDropdownSelectionButton;
 import necesse.gfx.forms.components.FormInputSize;
 import necesse.gfx.forms.components.FormLabel;
 import necesse.gfx.forms.components.FormSlider;
+import necesse.gfx.forms.components.FormTextInput;
 import necesse.gfx.forms.components.FormTextButton;
 import necesse.gfx.forms.components.FormTextButtonToggle;
 import necesse.gfx.forms.events.FormEventListener;
@@ -52,7 +53,7 @@ public final class Menu {
     private static volatile boolean open;
 
     /** Tab shown the last time, kept across re-creations of the form. */
-    private static int lastTab;
+    private static int lastTab = -1;
     /** A slider moved and the value is not on disk yet. */
     private static boolean dirty;
     private static long dirtyAt;
@@ -91,6 +92,7 @@ public final class Menu {
         try {
             MenuForm f = ensure(c);
             if (f == null) return;
+            if (Panels.isEditMode()) Panels.setEditMode(false);
             boolean show = f.isHidden();
             f.setHidden(!show);
             open = show;
@@ -115,8 +117,11 @@ public final class Menu {
     public static Rectangle bounds() {
         MenuForm f = current;
         if (!open || f == null || f.isDisposed() || f.isHidden()) return null;
-        return new Rectangle(f.getX() - 4, f.getY() - 4, f.getWidth() + 8, f.getHeight() + 8);
+        BOUNDS.setBounds(f.getX() - 4, f.getY() - 4, f.getWidth() + 8, f.getHeight() + 8);
+        return BOUNDS; // shared instance: callers (Panels) only read it within the same call
     }
+
+    private static final Rectangle BOUNDS = new Rectangle();
 
     /** Unload: remove the form from the game for good. */
     public static void dispose() {
@@ -155,12 +160,18 @@ public final class Menu {
         MainGameFormManager fm = c.game.formManager;
         if (fm == null || fm.isDisposed() || Settings.hideUI) return null;
         MenuForm f = current;
+        GameWindow w = c.window;
+        int fw = Math.min(720, Math.max(480, w.getHudWidth() - 40)), fh = Math.min(560, Math.max(360, w.getHudHeight() - 40));
+        // the window was resized while the menu was closed: rebuild it to fit
+        if (f != null && !f.isDisposed() && f.getManager() == fm && f.isHidden() && (f.fw != fw || f.fh != fh)) {
+            f.dispose();
+            current = f = null;
+        }
         if (f == null || f.isDisposed() || f.getManager() != fm) {
-            f = new MenuForm();
-            GameWindow w = c.window;
+            f = new MenuForm(fw, fh);
             int x = Config.menuX, y = Config.menuY;
-            if (x < 0 || y < 0) { x = (w.getHudWidth() - MenuForm.W) / 2; y = (w.getHudHeight() - MenuForm.H) / 2; }
-            f.setPosition(clamp(x, w.getHudWidth() - MenuForm.W), clamp(y, w.getHudHeight() - MenuForm.H));
+            if (x < 0 || y < 0) { x = (w.getHudWidth() - fw) / 2; y = (w.getHudHeight() - fh) / 2; }
+            f.setPosition(clamp(x, w.getHudWidth() - fw), clamp(y, w.getHudHeight() - fh));
             f.setHidden(true);
             fm.addComponent(f);
             current = f;
@@ -198,6 +209,13 @@ public final class Menu {
         Field f; FormDropdownSelectionButton<Integer> dd; String[] names; int base; String tip; int page;
     }
 
+    private static final String RESET_LABEL = "Restaurar padroes desta aba";
+
+    /** A "restore defaults" button waiting for its confirming second click. */
+    private static final class Reset {
+        FormTextButton b; long until;
+    }
+
     /** A plain button with a hover text. */
     private static final class Tip {
         FormButton b; String tip; int page;
@@ -220,22 +238,37 @@ public final class Menu {
 
     /** The window itself. Public because the game's form code reaches it; build it only through Menu. */
     public static final class MenuForm extends Form {
-        public static final int W = 560, H = 460, TITLE_H = 32;
-        private static final int TAB_Y = TITLE_H + 4, TOP = TAB_Y + 28, INNER = W - 40;
+        private static final int TITLE_H = 32, CHIP_Y = TITLE_H + 2, TAB_Y = CHIP_Y + 24, TOP = TAB_Y + 28;
         private static final int TIP_W = 320;
-        private static final String[] TABS = {"Geral", "Interface", "Combate", "Automacao", "Autonomo", "Atalhos"};
+        private static final String[] TABS = {"Geral", "Paineis", "ESP", "Combate", "Automacao", "Autonomo", "Itens", "Atalhos"};
+        private static final String[] CHIP_FIELDS = {"esp", "radar", "aimAssist", "panel", "automation"};
+        private static final String[] CHIP_NAMES = {"ESP", "Radar", "Mira", "Info", "Automacao"};
 
+        /** Menu size (HUD pixels) this form was built for. */
+        final int fw, fh;
+        private final int inner;
         private final ArrayList<Bool> bools = new ArrayList<Bool>();
         private final ArrayList<Num> nums = new ArrayList<Num>();
         private final ArrayList<Pick> picks = new ArrayList<Pick>();
         private final ArrayList<Tip> tips = new ArrayList<Tip>();
+        private final ArrayList<ArrayList<String>> pageFields = new ArrayList<ArrayList<String>>();
+        private final ArrayList<Reset> resets = new ArrayList<Reset>();
         private final FormSwitcher pages;
         private final FormContentBox[] boxes = new FormContentBox[TABS.length];
         private final FormTextButtonToggle[] tabButtons = new FormTextButtonToggle[TABS.length];
+        private final FormTextButtonToggle[] chips = new FormTextButtonToggle[CHIP_FIELDS.length];
+        private final Field[] chipFields = new Field[CHIP_FIELDS.length];
+        private final int[] chipShown = new int[CHIP_FIELDS.length];
         private final FormTextButton[] keyButtons = new FormTextButton[Keys.BINDS.length];
         private final FormLabel[] keyWarnings = new FormLabel[Keys.BINDS.length];
         private final Color textColor = Settings.UI.activeTextColor;
+        private final Color headColor = Settings.UI.highlightTextColor;
+        private final Color dimColor = Settings.UI.inactiveTextColor;
         private FormTextButton startButton;
+        private FormTextInput itemQuery;
+        private FormLabel itemResult;
+        private FormContentBox itemBox;
+        private int itemResultY;
         private boolean startShownActive;
         private Keys.Bind capture;
         private int tab;
@@ -245,31 +278,59 @@ public final class Menu {
         private int pgIndex;
         private int y;
 
-        MenuForm() {
-            super("soloassist_menu", W, H);
-            setDraggingBox(new Rectangle(0, 0, W - 32, TITLE_H));
+        MenuForm(final int fw, final int fh) {
+            super("soloassist_menu", fw, fh);
+            this.fw = fw;
+            this.fh = fh;
+            this.inner = fw - 40;
+            setDraggingBox(new Rectangle(0, 0, fw - 32, TITLE_H));
             onDragged(new FormEventListener<FormMoveEvent<Form>>() {
                 public void onEvent(FormMoveEvent<Form> e) {
                     GameWindow w = necesse.engine.window.WindowManager.getWindow();
                     if (w != null) {
-                        e.x = clamp(e.x, w.getHudWidth() - W);
-                        e.y = clamp(e.y, w.getHudHeight() - H);
+                        e.x = clamp(e.x, w.getHudWidth() - fw);
+                        e.y = clamp(e.y, w.getHudHeight() - fh);
                     }
                     Config.menuX = e.x;
                     Config.menuY = e.y;
                 }
             });
-            addComponent(new FormLabel("Solo Assist", new FontOptions(20).color(textColor), FormLabel.ALIGN_MID, W / 2, 6));
-            FormTextButton x = addComponent(new FormTextButton("X", W - 28, 4, 24, FormInputSize.SIZE_24, ButtonColor.RED));
+            addComponent(new FormLabel("Solo Assist", new FontOptions(20).color(textColor), FormLabel.ALIGN_MID, fw / 2, 6));
+            FormTextButton x = addComponent(new FormTextButton("X", fw - 28, 4, 24, FormInputSize.SIZE_24, ButtonColor.RED));
             x.onClicked(new FormEventListener<FormInputEvent<FormButton>>() {
                 public void onEvent(FormInputEvent<FormButton> e) { Menu.close(); Config.save(); }
             });
 
+            // master switches, always visible: click to flip, the label says the state
+            int stopW = 110, gap = 4;
+            int chipW = (fw - 8 - stopW - gap * CHIP_FIELDS.length) / CHIP_FIELDS.length;
+            for (int i = 0; i < CHIP_FIELDS.length; i++) {
+                final int ci = i;
+                chipFields[i] = field(CHIP_FIELDS[i]);
+                chips[i] = addComponent(new FormTextButtonToggle(CHIP_NAMES[i], 4 + i * (chipW + gap), CHIP_Y, chipW,
+                        FormInputSize.SIZE_20, ButtonColor.BASE));
+                chips[i].onToggled(new FormEventListener<FormInputEvent<FormTextButtonToggle>>() {
+                    public void onEvent(FormInputEvent<FormTextButtonToggle> e) { flipChip(ci); }
+                });
+            }
+            FormTextButton stop = addComponent(new FormTextButton("Parar tudo", fw - 4 - stopW, CHIP_Y, stopW,
+                    FormInputSize.SIZE_20, ButtonColor.RED));
+            stop.onClicked(new FormEventListener<FormInputEvent<FormButton>>() {
+                public void onEvent(FormInputEvent<FormButton> e) {
+                    try {
+                        Config.automation = false;
+                        Automation.stopAll(Ctx.current(), "parado pelo menu");
+                        Config.save();
+                    } catch (Throwable t) { Hooks.report(SLOT, "menu parar", t); }
+                }
+            });
+
             pages = addComponent(new FormSwitcher());
-            int tabW = (W - 8 - (TABS.length - 1) * 2) / TABS.length;
+            int tabW = (fw - 8 - (TABS.length - 1) * 2) / TABS.length;
             for (int i = 0; i < TABS.length; i++) {
                 final int index = i;
-                boxes[i] = pages.addComponent(new FormContentBox(0, TOP, W, H - TOP - 6));
+                pageFields.add(new ArrayList<String>());
+                boxes[i] = pages.addComponent(new FormContentBox(0, TOP, fw, fh - TOP - 6));
                 tabButtons[i] = addComponent(new FormTextButtonToggle(TABS[i], 4 + i * (tabW + 2), TAB_Y, tabW,
                         FormInputSize.SIZE_20, ButtonColor.BASE));
                 tabButtons[i].onToggled(new FormEventListener<FormInputEvent<FormTextButtonToggle>>() {
@@ -277,14 +338,43 @@ public final class Menu {
                 });
             }
             buildGeneral();
-            buildInterface();
+            buildPanels();
+            buildEsp();
             buildCombat();
             buildAutomation();
             buildAutonomous();
+            buildItems();
             buildKeys();
             pg = null;
-            selectTab(lastTab);
+            selectTab(lastTab >= 0 ? lastTab : Config.menuTab);
             refreshKeys();
+            syncChips();
+        }
+
+        private void flipChip(int i) {
+            try {
+                Field f = chipFields[i];
+                if (f == null) return;
+                boolean on = chips[i].isToggled();
+                f.setBoolean(null, on);
+                if (f.getName().equals("automation") && !on) Automation.stopAll(Ctx.current(), "automacao desligada");
+                Config.save();
+                syncChips();
+            } catch (Throwable t) { Hooks.report(SLOT, "menu chave", t); }
+        }
+
+        private void syncChips() {
+            for (int i = 0; i < chips.length; i++) {
+                try {
+                    if (chipFields[i] == null) continue;
+                    boolean v = chipFields[i].getBoolean(null);
+                    if (chips[i].isToggled() != v) chips[i].setToggled(v);
+                    if (chipShown[i] != (v ? 1 : 2)) {
+                        chipShown[i] = v ? 1 : 2;
+                        chips[i].setText(CHIP_NAMES[i] + (v ? " ON" : " OFF"));
+                    }
+                } catch (Throwable t) { Hooks.report(SLOT, "menu chave", t); }
+            }
         }
 
         // ------------------------------------------------------------------ pages
@@ -299,39 +389,34 @@ public final class Menu {
             check("colony", "Alertas da colonia", null);
             check("automation", "Automacao (chave geral)",
                     "Liga ou desliga todas as automacoes de uma vez. As opcoes ficam na aba Automacao.");
-            gap(6);
-            button("Parar tudo", 160, ButtonColor.RED,
-                    "Desliga a chave geral da automacao, para o modo autonomo e solta qualquer tecla simulada.",
-                    new Runnable() {
-                        public void run() {
-                            Config.automation = false;
-                            Automation.stopAll(Ctx.current(), "parado pelo menu");
-                            Config.save();
-                        }
-                    });
-            gap(8);
+            header("Interface");
+            check("watermark", "Marca d'agua no canto da tela", "Mostra que o Solo Assist esta carregado. Some no panico e ao descarregar.");
+            gap(4);
             header("Dicas");
+            hint("As chaves no alto da janela ligam e desligam o essencial de qualquer aba. Parar tudo desliga a automacao e solta as teclas simuladas.");
             hint("Os atalhos ficam na aba Atalhos. Clique em um deles e aperte a nova tecla.");
-            hint("Os paineis da tela podem ser arrastados com o mouse. Shift + roda do mouse sobre um painel muda o tamanho dele.");
+            hint("Os paineis da tela podem ser movidos e redimensionados: aba Paineis, botao Editar paineis.");
             hint("O zoom do jogo vem configurado no teclado numerico (+ e -). Sem esse teclado, troque as teclas de zoom "
                     + "no menu de controles do proprio jogo.");
             endPage();
         }
 
-        private void buildInterface() {
+        private void buildPanels() {
             page(1);
-            header("Paineis");
-            pick("panelStyle", "Fundo dos paineis", new String[] {"Jogo", "Escuro", "Sem fundo"}, Config.STYLE_GAME, null);
-            slider("panelOpacity", "Opacidade do fundo", 30, 100, "%");
-            check("watermark", "Marca d'agua no canto da tela", "Mostra que o Solo Assist esta carregado. Some no panico e ao descarregar.");
-            check("panelsLocked", "Travar paineis",
-                    "Travados, os paineis nao podem ser arrastados e os cliques passam por eles.");
-            panelScale("infoScale", "Tamanho do painel de funcoes ativas", 200, Panels.INFO);
-            panelScale("bossScale", "Tamanho do painel de chefe", 200, Panels.BOSS);
-            panelScale("radarScale", "Tamanho do radar", 250, Panels.RADAR);
-            panelScale("colonyScale", "Tamanho dos alertas da colonia", 200, Panels.COLONY);
-            panelScale("statusScale", "Tamanho do indicador do modo autonomo", 200, Panels.STATUS);
-            button("Restaurar posicoes", 200, ButtonColor.BASE,
+            header("Posicao e tamanho");
+            hint("Editar paineis fecha o menu e mostra todos os paineis com nome, mesmo os vazios: arraste para mover e use "
+                    + "Shift + roda do mouse para mudar o tamanho. A tecla do menu volta aqui.");
+            int rowY = y;
+            buttonAt(8, rowY, "Editar paineis", 180, ButtonColor.GREEN,
+                    "Mostra o contorno e o nome de cada painel para mover e redimensionar.",
+                    new Runnable() {
+                        public void run() {
+                            Panels.setEditMode(true);
+                            Menu.close();
+                            Config.save();
+                        }
+                    });
+            buttonAt(196, rowY, "Resetar posicoes", 180, ButtonColor.BASE,
                     "Devolve todos os paineis ao lugar e ao tamanho originais.",
                     new Runnable() {
                         public void run() {
@@ -339,33 +424,39 @@ public final class Menu {
                             Config.save();
                         }
                     });
+            y = rowY + 34;
+            check("panelsLocked", "Travar paineis",
+                    "Travados, os paineis nao podem ser arrastados e os cliques passam por eles.");
+            check("panelSnap", "Alinhar as bordas ao arrastar",
+                    "Ao arrastar, o painel gruda nas bordas e no centro da tela e nas bordas dos outros paineis.");
+            header("Aparencia");
+            pick("panelStyle", "Fundo dos paineis", new String[] {"Jogo", "Escuro", "Sem fundo"}, Config.STYLE_GAME, null);
+            slider("panelOpacity", "Opacidade do fundo", 30, 100, "%");
+
+            header("Quais paineis mostrar");
+            hint("Paineis sem nada para mostrar ficam escondidos sozinhos.");
+            check("infoKeys", "Funcoes ativas (lista com atalhos)", "Lista apenas o que esta ligado. Precisa de Mostrar informacoes (abaixo) ligado.");
+            panelScale("infoScale", "Tamanho", 200, Panels.INFO);
+            check("bossPanel", "Chefe e resumo da ultima luta",
+                    "Vida do chefe, seu DPS nele e o tempo estimado para derrota-lo. Sem chefe, mostra o resumo da luta que acabou.");
+            panelScale("bossScale", "Tamanho", 200, Panels.BOSS);
+            check("radar", "Radar", "Painel separado so aparece com o radar fora do minimapa do jogo (secao Radar, abaixo).");
+            panelScale("radarScale", "Tamanho", 250, Panels.RADAR);
+            check("colony", "Alertas da colonia", null);
+            panelScale("colonyScale", "Tamanho", 200, Panels.COLONY);
+            check("statusPanel", "Indicador do modo autonomo", "Mostra o modo em andamento e o motivo da ultima parada.");
+            panelScale("statusScale", "Tamanho", 200, Panels.STATUS);
 
             header("Informacoes na tela");
-            check("panel", "Mostrar informacoes (chave geral)", "Liga e desliga tudo desta secao de uma vez.");
+            check("panel", "Mostrar informacoes (chave geral)", "Liga e desliga tudo desta secao e a lista de funcoes ativas.");
             check("infoVitals", "Porcentagem de vida e fome ao lado das barras do jogo", null);
             check("infoCoords", "Posicao e bioma embaixo do minimapa", null);
             check("infoWorld", "Dia e hora acima da barra de itens", null);
             check("infoDps", "... seu DPS", null);
             check("infoDamageTaken", "... dano recebido e quem te acertou", "DPS que voce esta levando e a ultima fonte de dano.");
             check("infoTarget", "... alvo (criatura sob o cursor ou a ultima atingida)", null);
-            check("infoKeys", "Painel so com as funcoes ativas e seus atalhos", "Lista apenas o que esta ligado.");
-            check("bossPanel", "Painel de chefe e resumo da ultima luta",
-                    "Vida do chefe, seu DPS nele e o tempo estimado para derrota-lo. Sem chefe, mostra o resumo da luta que acabou.");
             check("fightSummary", "Resumo da luta no chat", "Uma linha no fim de cada luta: duracao, dano causado e recebido, maior golpe, pocoes.");
 
-            header("ESP");
-            pick("espDetail", "Nivel de detalhe", new String[] {"Minimo", "Normal", "Completo"}, Config.ESP_MINIMAL,
-                    "Minimo: so uma barra de vida fina. Normal: cantos em volta de cada inimigo. Completo: caixas e todos os nomes.");
-            slider("espLabels", "Nomes mostrados (os mais proximos)", 0, 30, "");
-            slider("espRange", "Alcance", 200, 4000, " px");
-            check("espTracers", "Linhas ate os inimigos", null);
-            check("espPickups", "Nomes dos itens no chao", null);
-            check("espProjectiles", "Marcar projeteis vindo na sua direcao", null);
-            check("espEdgeArrows", "Setas na borda para projeteis fora da tela",
-                    "Aponta, na borda da tela, de onde vem um projetil inimigo que esta vindo na sua direcao.");
-            check("espGroundAreas", "Contorno das areas de ataque no chao",
-                    "Desenha a area que ataques de inimigos e chefes (ondas, tremores) vao atingir, quando o jogo usa esse tipo de evento.");
-            check("espBossAlways", "Chefes sempre visiveis", "Chefes ignoram o limite de alcance.");
 
             header("Radar");
             check("radarOnMinimap", "Desenhar no minimapa do jogo (em vez do painel)", "Os pontos aparecem direto no minimapa original. Desligue para usar o painel separado.");
@@ -375,11 +466,69 @@ public final class Menu {
             check("radarChests", "Baus", null);
             check("radarMobs", "Criaturas", null);
             check("radarLegend", "Legenda embaixo do radar", null);
+            resetButton();
+            endPage();
+        }
+
+        private void buildEsp() {
+            page(2);
+            header("Presets");
+            buttonAt(8, y, "Minimo", 100, ButtonColor.BASE, "So inimigos e chefes, barra fina, sem extras.",
+                    espPreset(0));
+            buttonAt(116, y, "Normal", 100, ButtonColor.BASE,
+                    "Cantos nos inimigos, jogadores, itens bons no chao, escadas e armadilhas.", espPreset(1));
+            buttonAt(224, y, "Tudo", 100, ButtonColor.BASE,
+                    "Liga todas as categorias, caixas, linhas, vida e distancia nos nomes.", espPreset(2));
+            gap(30);
+            pick("espDetail", "Nivel de detalhe", new String[] {"Minimo", "Normal", "Completo"}, Config.ESP_MINIMAL,
+                    "Minimo: so uma barra de vida fina. Normal: cantos em volta de cada inimigo. Completo: caixas e todos os nomes.");
+            slider("espLabels", "Nomes de inimigos (os mais proximos)", 0, 30, "");
+            slider("espRange", "Alcance (32 px = 1 bloco)", 200, 4000, " px");
+            slider("espFontSize", "Tamanho do texto", 9, 20, "");
+            slider("espOpacity", "Opacidade", 30, 100, "%");
+
+            header("ESP: criaturas");
+            check("espHostiles", "Inimigos", null);
+            check("espBosses", "Chefes", null);
+            check("espBossAlways", "Chefes sempre visiveis", "Chefes ignoram o limite de alcance.");
+            check("espPassive", "Animais passivos", "Bichos e criaturas inofensivas, inclusive o gado.");
+            check("espFriendly", "Moradores e NPCs", "Moradores da sua colonia e outros humanos amigos.");
+            check("espPlayers", "Outros jogadores", null);
+            check("espSummons", "Seus aliados e montarias", "Seus pets e invocacoes.");
+            check("espShowHp", "Vida (numeros) nos nomes", "Chefes sempre mostram os numeros.");
+            check("espShowDist", "Distancia (em blocos) nos nomes", null);
+            check("espTracers", "Linhas ate os inimigos", null);
+            check("espBossTracer", "Linha ate os chefes", "Funciona mesmo com as linhas dos inimigos desligadas.");
+            check("espBossArrow", "Seta na borda da tela para chefes fora da tela", null);
+            check("espPlayerArrow", "Seta na borda da tela para jogadores fora da tela", null);
+
+            header("ESP: itens e perigos");
+            check("espPickups", "Nomes dos itens no chao", null);
+            pick("espMinRarity", "Raridade minima", new String[] {"Todas", "Comum", "Incomum", "Raro", "Epico", "Lendario"},
+                    0, "Itens abaixo dessa raridade nao sao marcados.");
+            check("espRarityColors", "Cor do item pela raridade", null);
+            check("espProjectiles", "Marcar projeteis vindo na sua direcao", null);
+            check("espEdgeArrows", "Setas na borda para projeteis fora da tela",
+                    "Aponta, na borda da tela, de onde vem um projetil inimigo que esta vindo na sua direcao.");
+            check("espGroundAreas", "Contorno das areas de ataque no chao",
+                    "Desenha a area que ataques de inimigos e chefes (ondas, tremores) vao atingir, quando o jogo usa esse tipo de evento.");
+
+            header("ESP: objetos do mundo");
+            hint("Baus ja aparecem no Localizador e no radar.");
+            check("espOres", "Minerios", null);
+            check("espLadders", "Escadas (subir e descer)", null);
+            check("espTraps", "Armadilhas", "Armadilhas de espinhos, flechas, chamas e glifos.");
+            check("espSpecial", "Altares, pedestais e pontos especiais", "Altares, pedestais de chefe, pedras de teletransporte e bandeiras de colonia.");
+            check("espCrates", "Caixas e vasos", null);
+            slider("espObjTiles", "Alcance dos objetos", 5, 40, " blocos");
+            check("espObjNames", "Nomes dos objetos proximos", "Desligado: so o objeto sob o cursor mostra o nome.");
+
+            resetButton();
             endPage();
         }
 
         private void buildCombat() {
-            page(2);
+            page(3);
             header("Mira");
             pick("aimMode", "Como mirar", new String[] {"Segurar a tecla", "Ligar / desligar"}, Config.AIM_MODE_HOLD,
                     "Segurar: mira so enquanto a tecla de mirar esta apertada. Ligar/desligar: um aperto liga a mira, outro desliga "
@@ -411,11 +560,12 @@ public final class Menu {
                             + "A tecla 'Trocar para a melhor arma' funciona sempre.");
             slider("weaponShortPx", "Alcance curto ate", 30, 300, " px");
             slider("weaponMediumPx", "Alcance medio ate (acima disso, longo)", 70, 700, " px");
+            resetButton();
             endPage();
         }
 
         private void buildAutomation() {
-            page(3);
+            page(4);
             check("automation", "Automacao ligada (chave geral)",
                     "Tudo nesta aba e na aba Autonomo so funciona com esta chave ligada. Os botoes Guardar e Organizar funcionam sempre.");
             header("Pocoes e comida");
@@ -468,21 +618,41 @@ public final class Menu {
             check("gatherHold", "Coletar segurando a tecla de coleta",
                     "Com uma ferramenta na mao, continua batendo no bloco apontado enquanto a tecla esta segurada.");
             check("gatherPin", "Manter o primeiro alvo ate quebrar", "Mesmo que o cursor saia de cima dele.");
+            header("Marcadores no mapa");
+            check("markers", "Marcadores (tecla na aba Atalhos)",
+                    "A tecla cria um marcador no mapa do jogo, onde voce esta. O proprio jogo guarda os marcadores junto com o mapa do mundo.");
+            check("deathMarker", "Marcar o local da morte", "Cria o marcador \"[SA] Morte\"; so o da ultima morte fica.");
+            button("Remover marcadores do Solo Assist", 300, ButtonColor.RED,
+                    "Apaga so os marcadores que comecam com [SA]; os seus do jogo ficam.",
+                    new Runnable() {
+                        public void run() {
+                            Ctx c = Ctx.current();
+                            if (c != null) Hooks.chat(c, soloassist.Markers.removeAll(c) + " marcador(es) removido(s).");
+                        }
+                    });
+            header("Tochas automaticas");
+            check("autoTorch", "Colocar tocha quando estiver escuro",
+                    "Usa o mesmo caminho da tecla de tocha do jogo, num bloco perto de voce. Gasta tochas da mochila. Precisa da chave geral.");
+            check("torchCaveOnly", "So em cavernas", null);
+            slider("torchLight", "Luz abaixo de", 5, 90, "%");
+            slider("torchSpacing", "Distancia da tocha anterior", 3, 20, " blocos");
+            resetButton();
             endPage();
         }
 
         private void buildAutonomous() {
-            page(4);
+            page(5);
             hint("Um modo autonomo joga sozinho ate voce mexer: qualquer tecla de movimento, clique do mouse, menu aberto, "
                     + "vida baixa ou troca de mapa para o modo na hora. Precisa da chave geral da automacao ligada.");
             gap(4);
-            String[] modes = new String[Config.MODE_PROTECT - Config.MODE_GUARD + 1];
-            for (int m = Config.MODE_GUARD; m <= Config.MODE_PROTECT; m++) {
+            String[] modes = new String[Config.MODE_FARM - Config.MODE_GUARD + 1];
+            for (int m = Config.MODE_GUARD; m <= Config.MODE_FARM; m++) {
                 modes[m - Config.MODE_GUARD] = Autonomous.modeName(m) + (m == Config.MODE_ROAM ? " (experimental)" : "");
             }
             pick("autoMode", "Modo", modes, Config.MODE_GUARD,
                     "Vigia: parado, ataca inimigos ao alcance. Protecao: segue o jogador mais proximo e ataca o que chegar perto dele. Pesca: lanca e puxa a linha. Coleta parada: minerios e "
-                            + "arvores ao alcance. Coleta andando: anda ate eles dentro do raio (experimental, pode travar).");
+                            + "arvores ao alcance. Coleta andando: anda ate eles dentro do raio (experimental, pode travar). "
+                            + "Fazenda: colhe plantacoes maduras dentro do raio de Coleta e planta a mesma semente de novo (precisa de uma ferramenta na barra).");
             startShownActive = Autonomous.isActive();
             startButton = buttonAt(8, y, startLabel(startShownActive), 200, ButtonColor.GREEN,
                     "Iniciar fecha este menu, porque um menu aberto para qualquer modo autonomo.",
@@ -519,18 +689,22 @@ public final class Menu {
             check("autoPickups", "Itens no chao (so andando)", null);
             check("autoSwapTool", "Trocar para picareta ou machado conforme o alvo", null);
             slider("autoLeashTiles", "Raio maximo andando", 3, 40, " blocos");
+            header("Fazenda");
+            check("farmReplant", "Plantar de novo depois de colher",
+                    "Usa a semente igual da mochila no mesmo bloco, pelo mesmo caminho de usar um item. Sem semente, so colhe.");
+            resetButton();
             endPage();
         }
 
         private void buildKeys() {
-            page(5);
+            page(7);
             hint("Clique no botao e aperte a nova tecla (ou um botao do mouse que nao seja o esquerdo). Esc deixa sem atalho. "
                     + "Clique esquerdo cancela.");
             gap(4);
             for (int i = 0; i < Keys.BINDS.length; i++) {
                 final Keys.Bind b = Keys.BINDS[i];
                 pg.addComponent(new FormLabel(b.label, new FontOptions(16).color(textColor), FormLabel.ALIGN_LEFT, 8, y + 4));
-                FormTextButton btn = pg.addComponent(new FormTextButton("-", 300, y, 150, FormInputSize.SIZE_24, ButtonColor.BASE));
+                FormTextButton btn = pg.addComponent(new FormTextButton("-", inner - 142, y, 150, FormInputSize.SIZE_24, ButtonColor.BASE));
                 btn.onClicked(new FormEventListener<FormInputEvent<FormButton>>() {
                     public void onEvent(FormInputEvent<FormButton> e) { beginCapture(b); }
                 });
@@ -543,6 +717,52 @@ public final class Menu {
             endPage();
         }
 
+        private void buildItems() {
+            page(6);
+            header("Buscar item e ver receita");
+            hint("Digite parte do nome do item (sem acento). A busca olha a mochila e os baus que o jogo ja enviou para "
+                    + "voce (os proximos); baus longe nao entram. Os baus com o item ficam marcados no mundo por 30 s.");
+            itemQuery = pg.addComponent(new FormTextInput(8, y, FormInputSize.SIZE_24, 360, 40));
+            itemQuery.placeHolder = new StaticMessage("nome do item");
+            itemQuery.onSubmit(new FormEventListener<FormInputEvent<FormTextInput>>() {
+                public void onEvent(FormInputEvent<FormTextInput> e) { runFind(); }
+            });
+            y += 32;
+            int rowY = y;
+            buttonAt(8, rowY, "Procurar nos baus", 200, ButtonColor.BASE,
+                    "Lista os baus conhecidos que tem o item e a quantidade, e marca esses baus no mundo.",
+                    new Runnable() { public void run() { runFind(); } });
+            buttonAt(216, rowY, "Ver receita", 160, ButtonColor.BASE,
+                    "Mostra as receitas do item, o que ha na mochila e nos baus conhecidos e o que falta.",
+                    new Runnable() { public void run() { runRecipe(); } });
+            buttonAt(384, rowY, "Limpar marcas", 160, ButtonColor.BASE, "Tira as marcas dos baus do mundo.",
+                    new Runnable() { public void run() { Finder.onLeftWorld(); } });
+            y = rowY + 36;
+            itemResultY = y;
+            itemResult = pg.addComponent(new FormLabel("", new FontOptions(14).color(textColor), FormLabel.ALIGN_LEFT, 8, y, inner));
+            itemBox = pg;
+            y += 60;
+            endPage();
+        }
+
+        private void runFind() {
+            Ctx c = Ctx.current();
+            if (c == null) return;
+            showItemResult(Finder.search(c, itemQuery.getText()));
+        }
+
+        private void runRecipe() {
+            Ctx c = Ctx.current();
+            if (c == null) return;
+            showItemResult(Crafting.describe(c, itemQuery.getText()));
+        }
+
+        private void showItemResult(String[] lines) {
+            itemResult.setText(lines[0], inner);
+            for (int i = 1; i < lines.length; i++) itemResult.addLine(lines[i], inner);
+            itemBox.setContentBox(new Rectangle(0, 0, fw - 16, itemResultY + itemResult.getHeight() + 16));
+        }
+
         // ------------------------------------------------------------------ layout helpers
 
         private void page(int index) {
@@ -552,22 +772,54 @@ public final class Menu {
         }
 
         private void endPage() {
-            pg.setContentBox(new Rectangle(0, 0, W - 16, y + 8));
+            pg.setContentBox(new Rectangle(0, 0, fw - 16, y + 8));
         }
 
         private void gap(int px) { y += px; }
 
+        private void track(String name) {
+            if (name.equals("automation")) return; // the master switch is not part of a tab's "restore"
+            ArrayList<String> l = pageFields.get(pgIndex);
+            if (!l.contains(name)) l.add(name);
+        }
+
+        /** "Restaurar padroes desta aba": asks twice (second click within 3 s). */
+        private void resetButton() {
+            final ArrayList<String> names = pageFields.get(pgIndex);
+            final Reset r = new Reset();
+            gap(14);
+            r.b = buttonAt(8, y, RESET_LABEL, 260, ButtonColor.RED,
+                    "Volta todas as opcoes desta aba ao valor original. Clique duas vezes para confirmar. Posicoes dos paineis e atalhos nao mudam.",
+                    new Runnable() {
+                        public void run() {
+                            long now = System.currentTimeMillis();
+                            if (now > r.until) {
+                                r.until = now + 3000;
+                                r.b.setText("Clique de novo para confirmar");
+                                return;
+                            }
+                            r.until = 0;
+                            r.b.setText(RESET_LABEL);
+                            Config.resetToDefaults(names);
+                            Config.clampAll();
+                            Config.save();
+                        }
+                    });
+            resets.add(r);
+            y += 32;
+        }
+
         private void header(String text) {
             y += 6;
-            pg.addComponent(new FormLabel(text, new FontOptions(20).color(textColor), FormLabel.ALIGN_LEFT, 8, y));
+            pg.addComponent(new FormLabel(text, new FontOptions(20).color(headColor), FormLabel.ALIGN_LEFT, 8, y));
             y += 24;
-            pg.addComponent(new FormBreakLine(FormBreakLine.ALIGN_BEGINNING, 8, y, INNER, true));
+            pg.addComponent(new FormBreakLine(FormBreakLine.ALIGN_BEGINNING, 8, y, inner, true));
             y += 6;
         }
 
         private void hint(String text) {
-            FormLabel l = pg.addComponent(new FormLabel(text, new FontOptions(12).color(textColor), FormLabel.ALIGN_LEFT,
-                    8, y, INNER));
+            FormLabel l = pg.addComponent(new FormLabel(text, new FontOptions(12).color(dimColor), FormLabel.ALIGN_LEFT,
+                    8, y, inner));
             y += Math.max(14, l.getHeight()) + 4;
         }
 
@@ -578,7 +830,8 @@ public final class Menu {
             b.f = f;
             b.tip = tip;
             b.page = pgIndex;
-            b.box = pg.addComponent(new FormCheckBox(label, 8, y, INNER, Config.getBool(fieldName)));
+            track(fieldName);
+            b.box = pg.addComponent(new FormCheckBox(label, 8, y, inner, Config.getBool(fieldName)));
             b.box.onClicked(new FormEventListener<FormInputEvent<FormCheckBox>>() {
                 public void onEvent(FormInputEvent<FormCheckBox> e) {
                     try {
@@ -614,9 +867,10 @@ public final class Menu {
             n.f = f;
             n.fraction = fraction;
             n.panel = panel;
+            track(fieldName);
             int start = min;
             try { start = Math.max(min, Math.min(max, n.read())); } catch (Throwable t) { Hooks.report(SLOT, "menu valor", t); }
-            n.s = pg.addComponent(new UnitSlider(label, 8, y, start, min, max, INNER, unit));
+            n.s = pg.addComponent(new UnitSlider(label, 8, y, start, min, max, inner, unit));
             n.s.allowScroll = false; // the wheel scrolls the page instead of changing values by accident
             n.s.onChanged(new FormEventListener<FormInputEvent<FormSlider>>() {
                 public void onEvent(FormInputEvent<FormSlider> e) { write(n); }
@@ -651,7 +905,8 @@ public final class Menu {
             p.base = base;
             p.tip = tip;
             p.page = pgIndex;
-            p.dd = pg.addComponent(new FormDropdownSelectionButton<Integer>(220, y, FormInputSize.SIZE_24, ButtonColor.BASE, 260));
+            track(fieldName);
+            p.dd = pg.addComponent(new FormDropdownSelectionButton<Integer>(8 + inner - 260, y, FormInputSize.SIZE_24, ButtonColor.BASE, 260));
             for (int i = 0; i < names.length; i++) p.dd.options.add(Integer.valueOf(base + i), new StaticMessage(names[i]));
             int v = Math.max(base, Math.min(base + names.length - 1, Config.getInt(fieldName)));
             p.dd.setSelected(Integer.valueOf(v), new StaticMessage(names[v - base]));
@@ -667,6 +922,16 @@ public final class Menu {
             });
             picks.add(p);
             y += 30;
+        }
+
+        private Runnable espPreset(final int level) {
+            return new Runnable() {
+                public void run() {
+                    Config.espPreset(level);
+                    Config.clampAll();
+                    Config.save();
+                }
+            };
         }
 
         private void button(String text, int width, ButtonColor color, String tip, Runnable action) {
@@ -699,6 +964,7 @@ public final class Menu {
             if (capture != null && index != tab) endCapture();
             tab = index;
             lastTab = index;
+            if (Config.menuTab != index) { Config.menuTab = index; markDirty(); }
             pages.makeCurrent(boxes[index]);
             for (int i = 0; i < TABS.length; i++) tabButtons[i].setToggled(i == index);
         }
@@ -778,6 +1044,12 @@ public final class Menu {
                         p.dd.setSelected(Integer.valueOf(v), new StaticMessage(p.names[v - p.base]));
                     }
                 } catch (Throwable t) { Hooks.report(SLOT, "menu sync", t); }
+            }
+            syncChips();
+            long nowMs = System.currentTimeMillis();
+            for (int i = 0; i < resets.size(); i++) {
+                Reset r = resets.get(i);
+                if (r.until != 0 && nowMs > r.until) { r.until = 0; r.b.setText(RESET_LABEL); }
             }
             boolean active = Autonomous.isActive();
             if (startButton != null && active != startShownActive) {

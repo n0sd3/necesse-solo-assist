@@ -76,6 +76,8 @@ public final class Combat {
             return;
         }
         armed = false;
+        // a thrown boomerang blocks the next throw until it returns: that is waiting, not missing ammo
+        if (inFlight(me, Act.heldItem(me))) { InputFake.mouse1(InputFake.COMBAT, false); return; }
         if (!canUse(me, Act.heldItem(me)) && me.getAttackHandler() == null) {
             InventoryItem held = Act.heldItem(me);
             if (System.currentTimeMillis() - lastAmmoNotice > 8000L && held != null) {
@@ -451,6 +453,12 @@ public final class Combat {
      * The weapon can fire right now: enough mana and whatever canAttack checks (ammo for bows and guns, a target for
      * bombs...). canAttack answers null when it can, an error text otherwise.
      */
+    static boolean inFlight(PlayerMob me, InventoryItem ii) {
+        if (ii == null || !(ii.item instanceof necesse.inventory.item.toolItem.projectileToolItem.throwToolItem.boomerangToolItem.BoomerangToolItem)) return false;
+        ToolItem t = (ToolItem) ii.item;
+        return t.getManaCost(ii) <= me.getMana() && !canUse(me, ii);
+    }
+
     public static boolean canUse(PlayerMob me, InventoryItem ii) {
         if (!isWeapon(ii)) return false;
         try {

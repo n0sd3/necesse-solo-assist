@@ -1,0 +1,16 @@
+#!/bin/bash
+# Abre o Necesse e injeta o Solo Assist (mesmo que start.sh), sem precisar de terminal.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DIR="$(cd "$HERE/../../.." && pwd)"
+[ -x "$DIR/start.sh" ] || DIR="$HOME/Documents/NecesseAssistant"
+LOG="$HOME/Library/Logs/SoloAssist-launcher.log"
+mkdir -p "$(dirname "$LOG")"
+notify() { /usr/bin/osascript -e "display notification \"$1\" with title \"Solo Assist\"" >/dev/null 2>&1; }
+if [ ! -x "$DIR/start.sh" ]; then notify "start.sh nao encontrado em $DIR"; exit 1; fi
+notify "Abrindo o Necesse..."
+if "$DIR/start.sh" >"$LOG" 2>&1; then
+  notify "Solo Assist carregado."
+else
+  notify "Falhou. Veja $LOG"
+  exit 1
+fi

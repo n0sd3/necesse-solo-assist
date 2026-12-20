@@ -10,6 +10,7 @@ import soloassist.auto.Gather;
 import soloassist.auto.InputFake;
 import soloassist.auto.InventoryAuto;
 import soloassist.auto.Potions;
+import soloassist.auto.Torch;
 
 /**
  * Dispatcher for everything under the master switch Config.automation. Every action goes through the same
@@ -28,6 +29,7 @@ public final class Automation {
         try { Fishing.tick(c); } catch (Throwable t) { Hooks.report(13, "pesca", t); }
         try { Potions.tick(c); } catch (Throwable t) { Hooks.report(11, "pocoes", t); }
         try { Defense.tick(c); } catch (Throwable t) { Hooks.report(21, "defesa", t); }
+        try { Torch.tick(c); } catch (Throwable t) { Hooks.report(23, "tochas", t); }
         try { InventoryAuto.tick(c); } catch (Throwable t) { Hooks.report(12, "inventario", t); }
         try {
             Autonomous.tick(c);
@@ -68,6 +70,7 @@ public final class Automation {
         try { InventoryAuto.onLeftWorld(); } catch (Throwable t) { Hooks.report(12, "inventario", t); }
         try { Gather.onLeftWorld(); } catch (Throwable t) { Hooks.report(14, "coleta", t); }
         try { Defense.onLeftWorld(); } catch (Throwable t) { Hooks.report(21, "defesa", t); }
+        try { Torch.onLeftWorld(); } catch (Throwable t) { Hooks.report(23, "tochas", t); }
         try { Combat.onLeftWorld(); } catch (Throwable t) { Hooks.report(15, "combate", t); }
     }
 }

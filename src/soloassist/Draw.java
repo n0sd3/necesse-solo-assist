@@ -48,8 +48,11 @@ public final class Draw {
         Renderer.drawLine(x1, y1, x2, y2, width, c);
     }
 
+    private static final Rectangle OUTLINE = new Rectangle();
+
     public static void rectOutline(int x, int y, int w, int h, Color c) {
-        Renderer.drawRectangleLines(new Rectangle(x, y, w, h),
+        OUTLINE.setBounds(x, y, w, h);
+        Renderer.drawRectangleLines(OUTLINE,
                 c.getRed() / 255f, c.getGreen() / 255f, c.getBlue() / 255f, c.getAlpha() / 255f);
     }
 

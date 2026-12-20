@@ -11,6 +11,7 @@ import necesse.gfx.forms.MainGameFormManager;
 import soloassist.auto.Autonomous;
 import soloassist.auto.Combat;
 import soloassist.auto.InputFake;
+import soloassist.ui.Finder;
 import soloassist.ui.Menu;
 import soloassist.ui.Panels;
 
@@ -22,7 +23,7 @@ import soloassist.ui.Panels;
 public final class Hooks {
     // report slots: 0 frame, 1 tick, 2 radar, 3 automation (dispatcher), 4 colony, 5 esp, 6 hud/info panel, 7 dps,
     // 8 aim, 9 menu, 10 panels, 11 potions, 12 inventory, 13 fishing, 14 gather, 15 combat, 16 autonomous,
-    // 17 input fake, 18 keys, 19 status indicator, 20 evade, 21 defense
+    // 17 input fake, 18 keys, 19 status indicator, 20 evade, 21 defense, 22 markers, 23 torch, 24 finder, 25 farm
     private static final long[] lastError = new long[32];
     private static boolean wasInWorld; // client thread
 
@@ -49,6 +50,8 @@ public final class Hooks {
                 try { AimAssist.onLeftWorld(); } catch (Throwable t) { report(8, "aim", t); }
                 try { Menu.onLeftWorld(); } catch (Throwable t) { report(9, "menu", t); }
                 try { Panels.onLeftWorld(); } catch (Throwable t) { report(10, "panels", t); }
+                try { Markers.onLeftWorld(); } catch (Throwable t) { report(22, "marcadores", t); }
+                try { Finder.onLeftWorld(); } catch (Throwable t) { report(24, "localizador", t); }
             }
         } catch (Throwable t) { report(0, "frame", t); }
     }
@@ -76,6 +79,7 @@ public final class Hooks {
         // called even with the master switch off or while paused / dead, so running automations can stop
         try { Automation.tick(c); } catch (Throwable t) { report(3, "automation", t); Automation.stopAll(c, "erro interno"); }
         try { Colony.tick(c); } catch (Throwable t) { report(4, "colony", t); }
+        try { Markers.tick(c); } catch (Throwable t) { report(22, "marcadores", t); }
         try { Dps.tickFight(c); } catch (Throwable t) { report(7, "luta", t); }
     }
 
@@ -93,6 +97,7 @@ public final class Hooks {
         try { if (Config.automation && Config.aimAutoAttack) Combat.frame(c); } catch (Throwable t) { report(15, "combate", t); InputFake.release(InputFake.COMBAT); }
         try { Autonomous.frame(c); } catch (Throwable t) { report(16, "autonomo", t); Autonomous.stop(c, "erro interno"); }
         try { Autonomous.drawWorld(c); } catch (Throwable t) { report(19, "marca da protecao", t); }
+        try { Finder.drawWorld(c); } catch (Throwable t) { report(24, "localizador", t); }
     }
 
     /** After the HUD and forms are drawn; HUD coordinates. */
@@ -112,7 +117,8 @@ public final class Hooks {
         try { if (Config.panel) InfoPanel.drawHud(c); } catch (Throwable t) { report(6, "panel", t); }
         try { if (Config.bossPanel) CombatPanel.drawHud(c); } catch (Throwable t) { report(6, "painel de luta", t); }
         try { if (Config.colony) Colony.drawHud(c); } catch (Throwable t) { report(4, "colony", t); }
-        try { Autonomous.drawHud(c); } catch (Throwable t) { report(19, "indicador", t); }
+        try { if (Config.statusPanel) Autonomous.drawHud(c); } catch (Throwable t) { report(19, "indicador", t); }
+        try { Panels.drawEdit(c); } catch (Throwable t) { report(10, "editar paineis", t); }
     }
 
     /** Main menu HUD (no world, no Ctx): same watermark so it is clear the game started with the hack loaded. */
@@ -126,12 +132,14 @@ public final class Hooks {
 
     private static void watermark(Ctx c) { watermark(c.window.getHudHeight()); }
 
+    private static final java.awt.Color WM_SHADOW = new java.awt.Color(0, 0, 0, 140), WM_TEXT = new java.awt.Color(255, 255, 255, 150);
+
     private static void watermark(int hudHeight) {
         try {
             String s = "Solo Assist";
             int x = 8, y = hudHeight - 20;
-            Draw.text(s, x + 1, y + 1, 12, new java.awt.Color(0, 0, 0, 140));
-            Draw.text(s, x, y, 12, new java.awt.Color(255, 255, 255, 150));
+            Draw.text(s, x + 1, y + 1, 12, WM_SHADOW);
+            Draw.text(s, x, y, 12, WM_TEXT);
         } catch (Throwable t) { report(6, "marca dagua", t); }
     }
 

@@ -38,6 +38,9 @@ public final class Config {
     public static volatile int statusX = -1, statusY = -1, statusScale = 100;
     public static volatile int bossX = -1, bossY = -1, bossScale = 100;
     public static volatile int menuX = -1, menuY = -1;
+    public static volatile int menuTab = 0;               // last tab of the menu
+    public static volatile boolean statusPanel = true;    // autonomous-mode indicator panel
+    public static volatile boolean panelSnap = true;      // dragging a panel snaps to screen edges, centre and other panels
 
     // ------------------------------------------------------------------ information (InfoPanel)
     // Spread over the game's own HUD: percentages next to the health / food bars, position under the minimap, a line
@@ -63,6 +66,31 @@ public final class Config {
     public static volatile int espRange = 1000;           // level pixels
     public static volatile boolean espEdgeArrows = true;  // arrows on the screen edge for hostile projectiles coming from off screen
     public static volatile boolean espGroundAreas = true; // outline of the ground attack areas hostile mobs are casting
+    // what is revealed: mob categories (hostile + boss are the classic ESP, the rest is opt-in)
+    public static volatile boolean espHostiles = true;
+    public static volatile boolean espBosses = true;
+    public static volatile boolean espPassive = false;    // critters and livestock
+    public static volatile boolean espFriendly = false;   // settlers and other friendly humans
+    public static volatile boolean espPlayers = false;    // other players
+    public static volatile boolean espSummons = false;    // your own pets and summons
+    public static volatile boolean espBossTracer = false; // line to bosses even with espTracers off
+    public static volatile boolean espBossArrow = false;  // screen-edge arrow to bosses that are off screen
+    public static volatile boolean espPlayerArrow = false;
+    public static volatile boolean espShowHp = false;     // "name hp/max" on every label (bosses always)
+    public static volatile boolean espShowDist = false;   // distance in tiles on every label
+    public static volatile int espFontSize = 12;          // label size; bosses get +4
+    public static volatile int espOpacity = 100;          // percent, everything the ESP draws
+    // ground items
+    public static volatile int espMinRarity = 0;          // 0 all .. 5 legendary and up (Item.Rarity ordinal)
+    public static volatile boolean espRarityColors = false;
+    // world objects, scanned around the player (chests are covered by the Finder and the radar)
+    public static volatile boolean espOres = false;
+    public static volatile boolean espLadders = false;
+    public static volatile boolean espTraps = false;
+    public static volatile boolean espSpecial = false;    // altars, pedestals, teleportation stones, settlement flags
+    public static volatile boolean espCrates = false;     // breakable crates and vases
+    public static volatile int espObjTiles = 20;          // scan radius in tiles
+    public static volatile boolean espObjNames = true;    // names of the nearby objects (hovered ones always)
 
     // ------------------------------------------------------------------ radar
     public static volatile int radarRangeTiles = 40;
@@ -116,7 +144,7 @@ public final class Config {
     public static volatile boolean gatherPin = true;        // stay on the first target even if the cursor drifts
 
     // ------------------------------------------------------------------ autonomous modes (auto/Autonomous)
-    public static final int MODE_GUARD = 1, MODE_FISH = 2, MODE_GATHER = 3, MODE_ROAM = 4, MODE_PROTECT = 5;
+    public static final int MODE_GUARD = 1, MODE_FISH = 2, MODE_GATHER = 3, MODE_ROAM = 4, MODE_PROTECT = 5, MODE_FARM = 6;
     public static volatile int autoMode = MODE_GUARD;       // the mode the autonomous hotkey starts; never auto-started
     public static volatile float autoStopHealth = 0.40f;    // every mode stops below this health fraction
     public static volatile boolean autoStopHostile = true;  // non-guard modes stop when a hostile gets close
@@ -139,6 +167,15 @@ public final class Config {
     public static volatile boolean autoTrees = true;
     public static volatile boolean autoPickups = true;      // roam only
     public static volatile boolean autoSwapTool = true;     // pick pickaxe / axe from the hotbar as needed
+
+    // ------------------------------------------------------------------ etapa 4: markers, torches, farm
+    public static volatile boolean markers = true;          // map markers (hotkey)
+    public static volatile boolean deathMarker = true;      // marker where the player died
+    public static volatile boolean autoTorch = false;       // place a torch when it is dark (under the master switch)
+    public static volatile int torchLight = 30;             // percent of full light below which a torch is placed
+    public static volatile int torchSpacing = 6;            // tiles from the last torch before another one
+    public static volatile boolean torchCaveOnly = true;    // only in caves
+    public static volatile boolean farmReplant = true;      // farm mode: plant the matching seed again after harvesting
 
     // ------------------------------------------------------------------ defense (auto/Defense)
     public static volatile boolean defEmergency = false;    // below defEmergencyHealth: use the set / trinket ability (besides potions)
@@ -163,6 +200,7 @@ public final class Config {
     public static volatile int keyPanic = InputID.KEY_DELETE;
     public static volatile int keyAimHold = InputID.KEY_LEFT_ALT;    // held
     public static volatile int keyGatherHold = InputID.KEY_LEFT_ALT; // held; shares the key, the held item decides
+    public static volatile int keyMarker = InputID.KEY_SEMICOLON;    // ';' (every free letter is taken)
 
     private static final int VERSION = 2;
     /** Set by load() when stored hotkeys were replaced; Hooks announces it once in chat. Not persisted. */
@@ -249,10 +287,46 @@ public final class Config {
         return key >= InputID.KEY_KP_0 && key <= InputID.KEY_KP_EQUAL;
     }
 
+    /** Quick ESP presets: 0 minimal, 1 normal, 2 everything. Leaves the master switch, font size and opacity alone. */
+    public static void espPreset(int level) {
+        boolean min = level <= 0, all = level >= 2;
+        esp = true;
+        espHostiles = true;
+        espBosses = true;
+        espDetail = min ? ESP_MINIMAL : (all ? ESP_FULL : ESP_NORMAL);
+        espLabels = min ? 1 : (all ? 30 : 5);
+        espRange = all ? 2000 : 1000;
+        espBossAlways = true;
+        espTracers = all;
+        espBossTracer = all;
+        espBossArrow = !min;
+        espPlayerArrow = all;
+        espPickups = !min;
+        espMinRarity = all ? 0 : 1;
+        espRarityColors = !min;
+        espProjectiles = !min;
+        espEdgeArrows = !min;
+        espGroundAreas = !min;
+        espPassive = all;
+        espFriendly = all;
+        espPlayers = !min;
+        espSummons = all;
+        espShowHp = all;
+        espShowDist = all;
+        espOres = all;
+        espLadders = !min;
+        espTraps = !min;
+        espSpecial = all;
+        espCrates = all;
+        espObjTiles = all ? 30 : 20;
+        espObjNames = true;
+    }
+
     /** Keeps every tunable inside a sane range. Call after changing values from the menu. */
     public static void clampAll() {
         panelStyle = clamp(panelStyle, STYLE_GAME, STYLE_NONE);
         panelOpacity = clamp(panelOpacity, 30, 100);
+        menuTab = clamp(menuTab, 0, 7);
         infoScale = clamp(infoScale, 60, 200);
         radarScale = clamp(radarScale, 60, 250);
         colonyScale = clamp(colonyScale, 60, 200);
@@ -261,6 +335,10 @@ public final class Config {
         espDetail = clamp(espDetail, ESP_MINIMAL, ESP_FULL);
         espLabels = clamp(espLabels, 0, 30);
         espRange = clamp(espRange, 200, 4000);
+        espFontSize = clamp(espFontSize, 9, 20);
+        espOpacity = clamp(espOpacity, 30, 100);
+        espMinRarity = clamp(espMinRarity, 0, 5);
+        espObjTiles = clamp(espObjTiles, 5, 40);
         radarRangeTiles = clamp(radarRangeTiles, 10, 80);
         radarSize = clamp(radarSize, 100, 400);
         aimRadius = clamp(aimRadius, 20, 400);
@@ -272,7 +350,9 @@ public final class Config {
         potionHealth = clamp(potionHealth, 0.05f, 0.9f);
         eatHunger = clamp(eatHunger, 0f, 0.9f);
         manaThreshold = clamp(manaThreshold, 0.05f, 0.9f);
-        autoMode = clamp(autoMode, MODE_GUARD, MODE_PROTECT);
+        autoMode = clamp(autoMode, MODE_GUARD, MODE_FARM);
+        torchLight = clamp(torchLight, 5, 90);
+        torchSpacing = clamp(torchSpacing, 3, 20);
         reactionMode = clamp(reactionMode, REACT_INSTANT, REACT_HUMAN);
         protectWho = clamp(protectWho, PROTECT_CLICK, PROTECT_NEAREST_PLAYER);
         protectFollowTiles = clamp(protectFollowTiles, 2, 15);
@@ -305,28 +385,42 @@ public final class Config {
 
     // ------------------------------------------------------------------ access by name (menu, key binds, panels)
 
+    // Field lookups by name are cached: Keys.poll and the aim hooks read these every frame (getDeclaredField copies
+    // the Field and scans the class each time). Misses are not cached, so unknown names stay cheap to ignore.
+    private static final java.util.concurrent.ConcurrentHashMap<String, Field> FIELDS =
+            new java.util.concurrent.ConcurrentHashMap<String, Field>();
+
+    private static Field field(String name) throws NoSuchFieldException {
+        Field f = FIELDS.get(name);
+        if (f == null) {
+            f = Config.class.getDeclaredField(name);
+            FIELDS.put(name, f);
+        }
+        return f;
+    }
+
     public static int getInt(String field) {
-        try { return Config.class.getDeclaredField(field).getInt(null); } catch (Throwable t) { return -1; }
+        try { return field(field).getInt(null); } catch (Throwable t) { return -1; }
     }
 
     public static void setInt(String field, int value) {
-        try { Config.class.getDeclaredField(field).setInt(null, value); } catch (Throwable t) { /* unknown field */ }
+        try { field(field).setInt(null, value); } catch (Throwable t) { /* unknown field */ }
     }
 
     public static boolean getBool(String field) {
-        try { return Config.class.getDeclaredField(field).getBoolean(null); } catch (Throwable t) { return false; }
+        try { return field(field).getBoolean(null); } catch (Throwable t) { return false; }
     }
 
     public static void setBool(String field, boolean value) {
-        try { Config.class.getDeclaredField(field).setBoolean(null, value); } catch (Throwable t) { /* unknown field */ }
+        try { field(field).setBoolean(null, value); } catch (Throwable t) { /* unknown field */ }
     }
 
     public static float getFloat(String field) {
-        try { return Config.class.getDeclaredField(field).getFloat(null); } catch (Throwable t) { return 0f; }
+        try { return field(field).getFloat(null); } catch (Throwable t) { return 0f; }
     }
 
     public static void setFloat(String field, float value) {
-        try { Config.class.getDeclaredField(field).setFloat(null, value); } catch (Throwable t) { /* unknown field */ }
+        try { field(field).setFloat(null, value); } catch (Throwable t) { /* unknown field */ }
     }
 
     private static boolean isSetting(Field f) {
@@ -339,5 +433,32 @@ public final class Config {
     private static float clamp(float v, float lo, float hi) {
         if (Float.isNaN(v)) return lo;
         return Math.max(lo, Math.min(hi, v));
+    }
+
+    // ------------------------------------------------------------------ defaults (for the menu's "restaurar padroes")
+
+    private static final java.util.HashMap<String, Object> DEFAULTS = new java.util.HashMap<String, Object>();
+
+    // Must stay the LAST member: it runs after every initializer above and before load() overwrites anything.
+    static {
+        try {
+            for (Field fld : Config.class.getDeclaredFields()) {
+                if (isSetting(fld)) DEFAULTS.put(fld.getName(), fld.get(null));
+            }
+        } catch (Throwable t) { /* no defaults: reset becomes a no-op */ }
+    }
+
+    /** Puts the named settings back to their built-in values (not saved: the caller clamps and saves). */
+    public static void resetToDefaults(java.util.Collection<String> names) {
+        for (String n : names) {
+            Object v = DEFAULTS.get(n);
+            if (v == null) continue;
+            try {
+                Field fld = Config.class.getDeclaredField(n);
+                if (fld.getType() == boolean.class) fld.setBoolean(null, ((Boolean) v).booleanValue());
+                else if (fld.getType() == int.class) fld.setInt(null, ((Integer) v).intValue());
+                else if (fld.getType() == float.class) fld.setFloat(null, ((Float) v).floatValue());
+            } catch (Throwable t) { /* unknown field */ }
+        }
     }
 }

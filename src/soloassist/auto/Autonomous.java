@@ -33,6 +33,7 @@ import soloassist.ui.Panels;
  *   MODE_FISH   - cast, reel, cast again with the rod in hand.
  *   MODE_GATHER - stands still and mines ores / chops trees within tool reach.
  *   MODE_PROTECT- follows the nearest other player and fights hostiles that come near them (like the active guard).
+ *   MODE_FARM   - harvests ripe crops inside the leash and plants the matching seed again (see Farm).
  *   MODE_ROAM   - EXPERIMENTAL: walks to ores, trees and dropped items inside a leash radius of the start point.
  */
 public final class Autonomous {
@@ -62,6 +63,7 @@ public final class Autonomous {
             case Config.MODE_GATHER: return "Coleta parada";
             case Config.MODE_ROAM: return "Coleta andando";
             case Config.MODE_PROTECT: return "Protecao";
+            case Config.MODE_FARM: return "Fazenda";
             default: return "-";
         }
     }
@@ -78,7 +80,7 @@ public final class Autonomous {
 
     /** @return true when the mode started. Refuses (with a chat line) while the master switch is off. */
     public static boolean start(Ctx c, int mode) {
-        if (mode < Config.MODE_GUARD || mode > Config.MODE_PROTECT) return false;
+        if (mode < Config.MODE_GUARD || mode > Config.MODE_FARM) return false;
         if (!Config.automation) {
             Hooks.chat(c, "Ligue a automacao (" + Keys.BINDS[Keys.AUTOMATION].keyName() + ") antes de iniciar um modo autonomo.");
             return false;
@@ -151,6 +153,7 @@ public final class Autonomous {
             case Config.MODE_GATHER: end = stepGather(c); break;
             case Config.MODE_ROAM: end = stepRoam(c); break;
             case Config.MODE_PROTECT: end = stepProtect(c); break;
+            case Config.MODE_FARM: end = Farm.step(c, ticksActive); break;
             default: end = "modo desconhecido"; break;
         }
         if (end != null) stop(c, end);
@@ -191,6 +194,7 @@ public final class Autonomous {
 
     public static void onLeftWorld() {
         active = 0;
+        ringMob = null;
         startLevel = null;
         resetRun();
         InputFake.release(InputFake.AUTONOMOUS);
@@ -232,6 +236,7 @@ public final class Autonomous {
 
     /** Forgets everything a run accumulated (also drops entity / level references). */
     private static void resetRun() {
+        Farm.reset();
         guardTarget = null;
         guardChaseTicks = 0;
         protectId = -1;
@@ -270,6 +275,8 @@ public final class Autonomous {
                 if (!Config.autoOres && !Config.autoTrees && !Config.autoPickups) return "nenhum alvo ativado no menu";
                 if ((Config.autoOres || Config.autoTrees) && !hasTool(c) && !Config.autoPickups) return "sem ferramenta na barra";
                 return null;
+            case Config.MODE_FARM:
+                return Farm.cannotStart(c);
             case Config.MODE_GATHER:
                 if (!Config.autoOres && !Config.autoTrees) return "ative minerios ou arvores no menu";
                 return hasTool(c) ? null : "segure uma picareta ou um machado";
@@ -487,21 +494,29 @@ public final class Autonomous {
         Mob best = null;
         float bestSq = Float.MAX_VALUE;
         PlayerMob me = c.me;
-        java.util.ArrayList<Mob> all = new java.util.ArrayList<Mob>();
-        for (Mob m : c.level.entityManager.mobs) all.add(m);
+        for (Mob m : c.level.entityManager.mobs) {
+            if (m == null) continue;
+            float sq = cursorSq(c, me, m, mx, my);
+            if (sq < bestSq) { bestSq = sq; best = m; }
+        }
         for (java.util.Iterator<necesse.engine.network.client.ClientClient> it = c.client.streamClients().iterator(); it.hasNext();) {
             necesse.engine.network.client.ClientClient cc = it.next();
-            if (cc != null && cc.playerMob != null) all.add(cc.playerMob);
-        }
-        for (Mob m : all) {
-            if (m == null || m == me || m == me.getMount() || m.removed() || !m.isVisible() || m.getLevel() != c.level) continue;
-            if (m.isHostile && m.getFollowingMob() != me) continue;
-            java.awt.Rectangle r = m.getSelectBox();
-            if (r == null || !r.contains(mx, my)) continue;
-            float dx = r.x + r.width / 2f - mx, dy = r.y + r.height / 2f - my, sq = dx * dx + dy * dy;
+            Mob m = cc == null ? null : cc.playerMob;
+            if (m == null) continue;
+            float sq = cursorSq(c, me, m, mx, my);
             if (sq < bestSq) { bestSq = sq; best = m; }
         }
         return best;
+    }
+
+    /** Squared distance from the cursor to the mob's box centre, or MAX_VALUE when the mob is not a candidate. */
+    private static float cursorSq(Ctx c, PlayerMob me, Mob m, int mx, int my) {
+        if (m == me || m == me.getMount() || m.removed() || !m.isVisible() || m.getLevel() != c.level) return Float.MAX_VALUE;
+        if (m.isHostile && m.getFollowingMob() != me) return Float.MAX_VALUE;
+        java.awt.Rectangle r = m.getSelectBox();
+        if (r == null || !r.contains(mx, my)) return Float.MAX_VALUE;
+        float dx = r.x + r.width / 2f - mx, dy = r.y + r.height / 2f - my;
+        return dx * dx + dy * dy;
     }
 
     /**
@@ -517,14 +532,22 @@ public final class Autonomous {
         Combat.attack(c, A, guardTarget);
     }
 
+    private static final Color RING_CHOOSE = new Color(250, 220, 60, 220), RING_PROTECT = new Color(110, 220, 110, 220);
+    private static long ringAt;
+    private static Mob ringMob;
+
     /** World overlay, every frame: ring under the protected one (green) or under the candidate being hovered (yellow). */
     public static void drawWorld(Ctx c) {
         if (active != Config.MODE_PROTECT || c.camera == null) return;
         Mob m = protectChoose ? mobUnderCursor(c) : protectRef;
-        if (m == null && !protectChoose && Config.protectWho == Config.PROTECT_NEAREST_PLAYER) m = protectee(c);
+        if (m == null && !protectChoose && Config.protectWho == Config.PROTECT_NEAREST_PLAYER) {
+            long now = System.nanoTime();
+            if (now - ringAt >= 100000000L) { ringAt = now; ringMob = protectee(c); } // the ring does not need frame rate
+            m = ringMob;
+        }
         if (m == null || m.removed()) return;
         int x = c.camera.getDrawX(m.x), y = c.camera.getDrawY(m.y);
-        Color col = protectChoose ? new Color(250, 220, 60, 220) : new Color(110, 220, 110, 220);
+        Color col = protectChoose ? RING_CHOOSE : RING_PROTECT;
         necesse.gfx.Renderer.drawCircle(x, y, 22, 20, col, false);
         necesse.gfx.Renderer.drawCircle(x, y, 23, 20, col, false);
     }
@@ -550,7 +573,7 @@ public final class Autonomous {
 
     private static ArrayList<FinalPathPoint> gPath;
     private static int gPathIdx, gPathTick, gGoalX = Integer.MIN_VALUE, gGoalY;
-    private static final BiPredicate<Point, Point> NEAR_TILE = new NearTile();
+    static final BiPredicate<Point, Point> NEAR_TILE = new NearTile();
 
     private static final class NearTile implements BiPredicate<Point, Point> {
         @Override
@@ -569,7 +592,7 @@ public final class Autonomous {
      * Walks towards a level position: straight when the way is clear, otherwise along a route found with the game's
      * tile pathfinder (re-planned about once a second, since the target moves). @return false when there is no route.
      */
-    private static boolean walkTo(Ctx c, float x, float y, BiPredicate<Point, Point> at) {
+    static boolean walkTo(Ctx c, float x, float y, BiPredicate<Point, Point> at) {
         PlayerMob me = c.me;
         if (walkClear(c.level, me.x, me.y, x, y)) {
             gPath = null;
@@ -741,7 +764,7 @@ public final class Autonomous {
     }
 
     /** Lets go of the attack button and the forced aim, keeps the ownership (and any movement). */
-    private static void dropAttackInput() {
+    static void dropAttackInput() {
         if (InputFake.owner() != A) return;
         InputFake.mouse1(A, false);
         InputFake.clearAim(A);
@@ -753,7 +776,7 @@ public final class Autonomous {
                 && !Gather.inSettlement(level, tx, ty);
     }
 
-    private static boolean hasTool(Ctx c) {
+    static boolean hasTool(Ctx c) {
         InventoryItem held = Act.heldItem(c.me);
         if (held != null && held.item instanceof ToolDamageItem) return true;
         if (!Config.autoSwapTool || c.me.hotbarLocked) return false;
